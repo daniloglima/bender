@@ -87,6 +87,16 @@ func reflectArg(v any, paramType reflect.Type) (reflect.Value, error) {
 	return reflect.Value{}, fmt.Errorf("bender: resolved %s but cannot pass to param %s", rv.Type(), paramType)
 }
 
+func extractError(v reflect.Value) error {
+	if !v.IsValid() {
+		return nil
+	}
+	if isNillableKind(v.Kind()) && v.IsNil() {
+		return nil
+	}
+	return v.Interface().(error)
+}
+
 func (p *funcProvider) Provide(c *Container, st *resolveState) (any, error) {
 	defer st.enterProvider()()
 
@@ -107,8 +117,8 @@ func (p *funcProvider) Provide(c *Container, st *resolveState) (any, error) {
 	out := p.fn.Call(args)
 
 	if p.hasError {
-		if !out[1].IsNil() {
-			return nil, out[1].Interface().(error)
+		if err := extractError(out[1]); err != nil {
+			return nil, err
 		}
 	}
 

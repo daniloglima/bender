@@ -543,8 +543,8 @@ func (c *Container) Invoke(fn any) error {
 	}
 
 	out := rv.Call(args)
-	if len(out) == 1 && !out[0].IsNil() {
-		return out[0].Interface().(error)
+	if len(out) == 1 {
+		return extractError(out[0])
 	}
 
 	return nil
