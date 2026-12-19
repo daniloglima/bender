@@ -55,6 +55,8 @@ func newFuncProvider(fn any, outType reflect.Type) (Provider, error) {
 }
 
 func (p *funcProvider) Provide(c *Container, st *resolveState) (any, error) {
+	defer st.enterProvider()()
+
 	args := make([]reflect.Value, 0, p.fnType.NumIn())
 	for i := 0; i < p.fnType.NumIn(); i++ {
 		pt := p.fnType.In(i)

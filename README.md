@@ -198,6 +198,14 @@ must := bender.MustResolve[*MyType](container)
 mustNamed := bender.MustResolveNamed[*MyType](container, "primary")
 ```
 
+### Concurrency and cycles
+
+- Static cycles inside one resolution return `CycleError`.
+- Concurrent initializations waiting on each other (wait-for cycles across goroutines) return `CycleError` instead of deadlocking.
+- A `*bender.Container` injected into a provider is bound to the running resolution while the provider executes. Nested `Resolve` calls through it share the dependency path, so re-entrant cycles are reported.
+- After the provider returns, the captured container starts a fresh resolution on each call.
+- Re-entrant use of a container obtained outside the provider (globals, closures over the root) is not tracked; cycle detection for arbitrary user code is not guaranteed.
+
 ## Bindings
 
 ### Default Binding

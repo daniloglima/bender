@@ -7,14 +7,18 @@ import (
 )
 
 type Container struct {
+	*core
+	link *opLink
+}
+
+type core struct {
+	self     *Container
 	root     *Container
 	parent   *Container
 	bindings map[Key]binding
 	logger   Logger
 
-	singletonMu sync.Mutex
-	singleton   map[Key]any
-	inflight    map[Key]*singletonInflight
+	singletons *instanceCache
 
 	scopedMu sync.RWMutex
 	scoped   map[Key]any
@@ -23,17 +27,66 @@ type Container struct {
 }
 
 type resolveState struct {
-	stack []Key
-	seen  map[Key]bool
+	op            *operation
+	stack         []Key
+	seen          map[Key]bool
+	providerDepth int
+	frame         *frame
 }
 
-type singletonInflight struct {
-	wg  sync.WaitGroup
-	val any
-	err error
+func newContainer(cr *core) *Container {
+	c := &Container{core: cr}
+	cr.self = c
+	return c
+}
+
+func (c *Container) newState() *resolveState {
+	st := &resolveState{seen: make(map[Key]bool)}
+	if l := c.link; l != nil && l.frame.active.Load() {
+		st.op = l.op
+		st.stack = append([]Key(nil), l.stack...)
+		for _, k := range st.stack {
+			st.seen[k] = true
+		}
+		return st
+	}
+	st.op = &operation{}
+	return st
+}
+
+func (c *Container) view(st *resolveState) *Container {
+	if st.providerDepth == 0 {
+		return c.self
+	}
+	if st.frame == nil {
+		st.frame = &frame{}
+		st.frame.active.Store(true)
+	}
+	return &Container{
+		core: c.core,
+		link: &opLink{op: st.op, stack: append([]Key(nil), st.stack...), frame: st.frame},
+	}
+}
+
+func (st *resolveState) enterProvider() func() {
+	if st == nil {
+		return func() {}
+	}
+	prev := st.frame
+	st.frame = nil
+	st.providerDepth++
+	return func() {
+		if st.frame != nil {
+			st.frame.active.Store(false)
+		}
+		st.frame = prev
+		st.providerDepth--
+	}
 }
 
 type ContainerOption func(*Container)
+
+var containerKey = keyOfType(typeOf[*Container](), "")
 
 // WithLogger sets a custom logger for the container.
 func WithLogger(logger Logger) ContainerOption {
@@ -64,9 +117,9 @@ func New(mods ...Module) *Container {
 }
 
 func NewWithOptions(opts []ContainerOption, mods ...Module) *Container {
-	temp := &Container{
+	temp := &Container{core: &core{
 		logger: loggerFromEnv(),
-	}
+	}}
 
 	for _, opt := range opts {
 		opt(temp)
@@ -81,18 +134,16 @@ func NewWithOptions(opts []ContainerOption, mods ...Module) *Container {
 
 	b.Install(mods...)
 
-	root := &Container{
-		bindings:  b.bindings,
-		singleton: make(map[Key]any),
-		inflight:  make(map[Key]*singletonInflight),
-		scoped:    make(map[Key]any),
-		lifecycle: newLifecycleManager(),
-		logger:    temp.logger,
-	}
+	root := newContainer(&core{
+		bindings:   b.bindings,
+		singletons: newInstanceCache(),
+		scoped:     make(map[Key]any),
+		lifecycle:  newLifecycleManager(),
+		logger:     temp.logger,
+	})
 
 	root.root = root
 
-	containerKey := keyOfType(typeOf[*Container](), "")
 	root.bindings[containerKey] = binding{
 		key:      containerKey,
 		scope:    SingletonScope(),
@@ -116,9 +167,7 @@ func NewWithOptions(opts []ContainerOption, mods ...Module) *Container {
 func Resolve[T any](c *Container) (T, error) {
 	var zero T
 
-	st := &resolveState{
-		seen: make(map[Key]bool),
-	}
+	st := c.newState()
 
 	k := keyOfType(typeOf[T](), "")
 
@@ -137,9 +186,7 @@ func Resolve[T any](c *Container) (T, error) {
 func ResolveNamed[T any](c *Container, name string) (T, error) {
 	var zero T
 
-	st := &resolveState{
-		seen: make(map[Key]bool),
-	}
+	st := c.newState()
 
 	k := keyOfType(typeOf[T](), name)
 
@@ -174,15 +221,15 @@ func MustResolveNamed[T any](c *Container, name string) T {
 // This is the primary way to create request-scoped or custom-scoped containers.
 func (c *Container) CreateScope() *Container {
 	c.logger.Debug("Container.CreateScope: Creating new scoped container")
-	return &Container{
-		root:      c.root,
-		parent:    c,
-		bindings:  c.bindings,
-		singleton: c.root.singleton,  // shared singleton cache
-		scoped:    make(map[Key]any), // new scoped cache
-		lifecycle: newLifecycleManager(),
-		logger:    c.logger,
-	}
+	return newContainer(&core{
+		root:       c.root,
+		parent:     c.self,
+		bindings:   c.bindings,
+		singletons: c.root.singletons,
+		scoped:     make(map[Key]any),
+		lifecycle:  newLifecycleManager(),
+		logger:     c.logger,
+	})
 }
 
 // Dispose releases all disposable instances managed by this container.
@@ -210,6 +257,10 @@ func (c *Container) NewSingletonScope() *Container {
 }
 
 func (c *Container) resolve(k Key, st *resolveState) (any, error) {
+	if k == containerKey {
+		return c.root.view(st), nil
+	}
+
 	if st.seen[k] {
 		cycle := append([]Key{}, st.stack...)
 		cycle = append(cycle, k)
@@ -244,45 +295,20 @@ func (c *Container) resolve(k Key, st *resolveState) (any, error) {
 }
 
 func (c *Container) getOrCreateSingleton(b binding, st *resolveState) (any, error) {
-	c.root.singletonMu.Lock()
-	if v, ok := c.root.singleton[b.key]; ok {
-		c.root.singletonMu.Unlock()
-		c.logger.Debug("Container.getOrCreateSingleton: Using cached singleton for %s", formatKey(b.key))
-		return v, nil
-	}
-	if inProgress, ok := c.root.inflight[b.key]; ok {
-		c.root.singletonMu.Unlock()
-		c.logger.Debug("Container.getOrCreateSingleton: Waiting for concurrent singleton initialization for %s", formatKey(b.key))
-		inProgress.wg.Wait()
-		if inProgress.err != nil {
-			return nil, inProgress.err
-		}
-		return inProgress.val, nil
-	}
-	inProgress := &singletonInflight{}
-	inProgress.wg.Add(1)
-	c.root.inflight[b.key] = inProgress
-	c.root.singletonMu.Unlock()
-
-	c.logger.Info("Container.getOrCreateSingleton: Creating new singleton for %s", formatKey(b.key))
-	v, err := b.provider.Provide(c, st)
-
-	c.root.singletonMu.Lock()
-	delete(c.root.inflight, b.key)
-	if err == nil {
-		c.root.singleton[b.key] = v
-	}
-	inProgress.val = v
-	inProgress.err = err
-	inProgress.wg.Done()
-	c.root.singletonMu.Unlock()
-
+	v, created, err := c.root.singletons.getOrCreate(b.key, st, func() (any, error) {
+		c.logger.Info("Container.getOrCreateSingleton: Creating new singleton for %s", formatKey(b.key))
+		return b.provider.Provide(c, st)
+	})
 	if err != nil {
 		c.logger.Error("Container.getOrCreateSingleton: Failed to create singleton %s: %v", formatKey(b.key), err)
 		return nil, err
 	}
 
-	c.logger.Info("Container.getOrCreateSingleton: Singleton created and cached for %s", formatKey(b.key))
+	if created {
+		c.logger.Info("Container.getOrCreateSingleton: Singleton created and cached for %s", formatKey(b.key))
+	} else {
+		c.logger.Debug("Container.getOrCreateSingleton: Using cached singleton for %s", formatKey(b.key))
+	}
 	return v, nil
 }
 
@@ -405,9 +431,8 @@ func (c *Container) Invoke(fn any) error {
 		return fmt.Errorf("bender: invoke function must return nothing or only error")
 	}
 
-	st := &resolveState{
-		seen: make(map[Key]bool),
-	}
+	st := c.newState()
+	defer st.enterProvider()()
 
 	args := make([]reflect.Value, 0, rt.NumIn())
 	for i := 0; i < rt.NumIn(); i++ {
