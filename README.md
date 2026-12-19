@@ -368,6 +368,7 @@ Shutdown contract:
 - Already-admitted resolutions finish before resources are disposed.
 - `root.Dispose()` drains and disposes child scopes before disposing root-owned resources. Applications should stop accepting new requests before calling `root.Dispose()`.
 - Concurrent `Dispose()` calls wait for the in-progress disposal to finish and share its result.
+- Cleanups run in reverse registration order; an error or panic in one `Dispose()` callback does not skip the rest, and all failures are returned via `errors.Join`.
 - Providers and `Disposable.Dispose()` callbacks must not call `Dispose()` re-entrantly on the same container or scope.
 
 ## Invoke

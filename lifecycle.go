@@ -1,6 +1,8 @@
 package bender
 
 import (
+	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 )
@@ -121,10 +123,10 @@ func (lm *lifecycleManager) dispose() error {
 	lm.children = nil
 	lm.mu.Unlock()
 
-	var firstErr error
+	var errs []error
 	for i := len(children) - 1; i >= 0; i-- {
-		if err := children[i].dispose(); err != nil && firstErr == nil {
-			firstErr = err
+		if err := children[i].dispose(); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
@@ -136,16 +138,30 @@ func (lm *lifecycleManager) dispose() error {
 	lm.mu.Unlock()
 
 	for i := len(disposables) - 1; i >= 0; i-- {
-		if err := disposables[i].Dispose(); err != nil && firstErr == nil {
-			firstErr = err
+		if err := safeDispose(disposables[i]); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
+	err := errors.Join(errs...)
 	lm.mu.Lock()
-	lm.disposeErr = firstErr
+	lm.disposeErr = err
 	lm.state = lifecycleDisposed
 	close(lm.disposeDone)
 	lm.mu.Unlock()
 
-	return firstErr
+	return err
+}
+
+func safeDispose(d Disposable) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if rErr, ok := r.(error); ok {
+				err = fmt.Errorf("bender: dispose panicked: %w", rErr)
+			} else {
+				err = fmt.Errorf("bender: dispose panicked: %v", r)
+			}
+		}
+	}()
+	return d.Dispose()
 }
