@@ -3,7 +3,6 @@ package bender
 import (
 	"fmt"
 	"reflect"
-	"sync"
 )
 
 type Container struct {
@@ -21,9 +20,7 @@ type core struct {
 	strictScopes bool
 
 	singletons *instanceCache
-
-	scopedMu sync.RWMutex
-	scoped   map[Key]any
+	scoped     *instanceCache
 
 	lifecycle *lifecycleManager
 }
@@ -147,7 +144,7 @@ func NewWithOptions(opts []ContainerOption, mods ...Module) *Container {
 	root := newContainer(&core{
 		bindings:     b.bindings,
 		singletons:   newInstanceCache(),
-		scoped:       make(map[Key]any),
+		scoped:       newInstanceCache(),
 		lifecycle:    newLifecycleManager(),
 		logger:       temp.logger,
 		strictScopes: temp.strictScopes,
@@ -237,7 +234,7 @@ func (c *Container) CreateScope() *Container {
 		parent:     c.self,
 		bindings:   c.bindings,
 		singletons: c.root.singletons,
-		scoped:     make(map[Key]any),
+		scoped:     newInstanceCache(),
 		lifecycle:  newLifecycleManager(),
 		logger:     c.logger,
 	})
@@ -412,33 +409,28 @@ func (c *Container) getOrCreateAtomicScoped(b binding, st *resolveState, atomicS
 }
 
 func (c *Container) getOrCreateRequestScoped(b binding, st *resolveState) (any, error) {
-	c.scopedMu.RLock()
-	if v, ok := c.scoped[b.key]; ok {
-		c.scopedMu.RUnlock()
-		c.logger.Debug("Container.getOrCreateRequestScoped: Using cached request instance for %s", formatKey(b.key))
+	v, created, err := c.scoped.getOrCreate(b.key, st, func() (any, error) {
+		c.logger.Debug("Container.getOrCreateRequestScoped: Creating new request instance for %s", formatKey(b.key))
+		v, err := b.provider.Provide(c, st)
+		if err != nil {
+			return nil, err
+		}
+		if _, external := b.provider.(instanceProvider); !external {
+			c.lifecycle.track(v)
+		}
 		return v, nil
-	}
-	c.scopedMu.RUnlock()
-
-	c.logger.Debug("Container.getOrCreateRequestScoped: Creating new request instance for %s", formatKey(b.key))
-	instance, err := b.provider.Provide(c, st)
+	})
 	if err != nil {
 		c.logger.Error("Container.getOrCreateRequestScoped: Failed to create request instance for %s: %v", formatKey(b.key), err)
 		return nil, err
 	}
 
-	c.scopedMu.Lock()
-	if existing, ok := c.scoped[b.key]; ok {
-		c.scopedMu.Unlock()
-		c.logger.Debug("Container.getOrCreateRequestScoped: Request instance already created concurrently for %s", formatKey(b.key))
-		return existing, nil
+	if created {
+		c.logger.Debug("Container.getOrCreateRequestScoped: Request instance created and cached for %s", formatKey(b.key))
+	} else {
+		c.logger.Debug("Container.getOrCreateRequestScoped: Using cached request instance for %s", formatKey(b.key))
 	}
-	c.scoped[b.key] = instance
-	c.scopedMu.Unlock()
-
-	c.lifecycle.track(instance)
-	c.logger.Debug("Container.getOrCreateRequestScoped: Request instance created and cached for %s", formatKey(b.key))
-	return instance, nil
+	return v, nil
 }
 
 func shouldTrackInContainerLifecycle(scope Scope) bool {
