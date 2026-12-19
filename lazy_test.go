@@ -1,6 +1,8 @@
 package bender_test
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/daniloglima/bender"
@@ -135,4 +137,91 @@ func TestLegacyLazySingletonResolution(t *testing.T) {
 	b, err := lazy()
 	require.NoError(t, err)
 	assert.Same(t, a, b)
+}
+
+func TestLegacyLazyProviderRejectsRootRequestInStrictMode(t *testing.T) {
+	type ReqDep struct{}
+	root := bender.NewWithOptions(
+		[]bender.ContainerOption{bender.WithStrictScopes()},
+		bender.ModuleFunc(func(b *bender.Binder) {
+			bender.Provide[*ReqDep](b).In(bender.RequestScope()).Register(func() *ReqDep { return &ReqDep{} })
+			bender.Provide[bender.LazyProvider[*ReqDep]](b).In(bender.SingletonScope()).Register(func(c *bender.Container) bender.LazyProvider[*ReqDep] {
+				return bender.ProviderFunc[*ReqDep](c)
+			})
+		}),
+	)
+
+	lazy := bender.MustResolve[bender.LazyProvider[*ReqDep]](root)
+	_, err := lazy()
+	require.ErrorIs(t, err, bender.ErrScopeRequired)
+}
+
+func TestScopedProviderIsolatesConcurrentRequests(t *testing.T) {
+	type ReqDep struct{ ID int64 }
+	var next atomic.Int64
+
+	root := bender.NewWithOptions(
+		[]bender.ContainerOption{bender.WithStrictScopes()},
+		bender.ModuleFunc(func(b *bender.Binder) {
+			bender.Provide[*ReqDep](b).In(bender.RequestScope()).Register(func() *ReqDep {
+				return &ReqDep{ID: next.Add(1)}
+			})
+			bender.Provide[bender.ScopedProvider[*ReqDep]](b).In(bender.SingletonScope()).Register(func(c *bender.Container) bender.ScopedProvider[*ReqDep] {
+				return bender.ScopedProviderFunc[*ReqDep](c)
+			})
+		}),
+	)
+
+	require.NoError(t, root.Validate())
+	factory := bender.MustResolve[bender.ScopedProvider[*ReqDep]](root)
+
+	const workers = 32
+	results := make([]*ReqDep, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		i := i
+		go func() {
+			defer wg.Done()
+			s := root.CreateScope()
+			defer func() { _ = s.Dispose() }()
+			a, err := factory(s)
+			require.NoError(t, err)
+			b, err := factory(s)
+			require.NoError(t, err)
+			assert.Same(t, a, b)
+			results[i] = a
+		}()
+	}
+	wg.Wait()
+
+	seen := make(map[*ReqDep]bool, workers)
+	for _, r := range results {
+		assert.False(t, seen[r])
+		seen[r] = true
+	}
+}
+
+func TestScopedProviderRejectsDisposedAndForeignScopes(t *testing.T) {
+	type ReqDep struct{}
+	mod := bender.ModuleFunc(func(b *bender.Binder) {
+		bender.Provide[*ReqDep](b).In(bender.RequestScope()).Register(func() *ReqDep { return &ReqDep{} })
+		bender.Provide[bender.ScopedProvider[*ReqDep]](b).In(bender.SingletonScope()).Register(func(c *bender.Container) bender.ScopedProvider[*ReqDep] {
+			return bender.ScopedProviderFunc[*ReqDep](c)
+		})
+	})
+
+	root1 := bender.NewWithOptions([]bender.ContainerOption{bender.WithStrictScopes()}, mod)
+	root2 := bender.NewWithOptions([]bender.ContainerOption{bender.WithStrictScopes()}, mod)
+
+	factory := bender.MustResolve[bender.ScopedProvider[*ReqDep]](root1)
+
+	disposed := root1.CreateScope()
+	require.NoError(t, disposed.Dispose())
+	_, err := factory(disposed)
+	require.ErrorIs(t, err, bender.ErrContainerDisposed)
+
+	foreign := root2.CreateScope()
+	_, err = factory(foreign)
+	require.ErrorIs(t, err, bender.ErrForeignScope)
 }
