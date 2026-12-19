@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,16 +30,17 @@ const (
 // DefaultLogger is a simple logger implementation.
 type DefaultLogger struct {
 	mu     sync.Mutex
-	level  LogLevel
+	level  atomic.Int32
 	writer io.Writer
 }
 
 // NewDefaultLogger creates a new default logger.
 func NewDefaultLogger(level LogLevel) *DefaultLogger {
-	return &DefaultLogger{
-		level:  level,
+	l := &DefaultLogger{
 		writer: os.Stdout,
 	}
+	l.level.Store(int32(level))
+	return l
 }
 
 // SetOutput sets the output writer for the logger.
@@ -50,35 +52,33 @@ func (l *DefaultLogger) SetOutput(w io.Writer) {
 
 // SetLevel sets the logging level.
 func (l *DefaultLogger) SetLevel(level LogLevel) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.level = level
+	l.level.Store(int32(level))
 }
 
 func (l *DefaultLogger) log(level string, msg string, args ...any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
 	timestamp := time.Now().Format("15:04:05.000")
 	formatted := fmt.Sprintf(msg, args...)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
 
 	_, _ = fmt.Fprintf(l.writer, "[%s] [BENDER] [%s] %s\n", timestamp, level, formatted)
 }
 
 func (l *DefaultLogger) Debug(msg string, args ...any) {
-	if l.level >= LogLevelDebug {
+	if LogLevel(l.level.Load()) >= LogLevelDebug {
 		l.log("DEBUG", msg, args...)
 	}
 }
 
 func (l *DefaultLogger) Info(msg string, args ...any) {
-	if l.level >= LogLevelInfo {
+	if LogLevel(l.level.Load()) >= LogLevelInfo {
 		l.log("INFO", msg, args...)
 	}
 }
 
 func (l *DefaultLogger) Error(msg string, args ...any) {
-	if l.level >= LogLevelError {
+	if LogLevel(l.level.Load()) >= LogLevelError {
 		l.log("ERROR", msg, args...)
 	}
 }

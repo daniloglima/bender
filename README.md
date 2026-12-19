@@ -427,6 +427,8 @@ Detailed policy (levels, message style, and noise control):
 
 - [LOGGING_POLICY.md](./LOGGING_POLICY.md)
 
+Custom `Logger` implementations passed via `WithLogger` must be safe for concurrent use by multiple goroutines.
+
 ## Error Types
 
 - `MissingBindingError`

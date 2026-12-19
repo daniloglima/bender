@@ -24,7 +24,7 @@ func TestNewWithOptionsUsesBenderLogLevelFromEnv(t *testing.T) {
 	container := NewWithOptions(nil)
 	logger, ok := container.logger.(*DefaultLogger)
 	require.True(t, ok, "expected default logger from env, got %T", container.logger)
-	assert.Equal(t, LogLevelDebug, logger.level)
+	assert.Equal(t, LogLevelDebug, LogLevel(logger.level.Load()))
 }
 
 func TestExplicitOptionOverridesBenderLogLevelEnv(t *testing.T) {
@@ -33,7 +33,7 @@ func TestExplicitOptionOverridesBenderLogLevelEnv(t *testing.T) {
 	container := NewWithOptions([]ContainerOption{WithLogLevel(LogLevelInfo)})
 	logger, ok := container.logger.(*DefaultLogger)
 	require.True(t, ok, "expected default logger from option, got %T", container.logger)
-	assert.Equal(t, LogLevelInfo, logger.level)
+	assert.Equal(t, LogLevelInfo, LogLevel(logger.level.Load()))
 }
 
 func TestWithLoggerOptionUsesCustomLogger(t *testing.T) {
@@ -48,7 +48,7 @@ func TestWithInfoOptionSetsInfoLevel(t *testing.T) {
 	container := NewWithOptions([]ContainerOption{WithInfo()})
 	logger, ok := container.logger.(*DefaultLogger)
 	require.True(t, ok, "expected default logger, got %T", container.logger)
-	assert.Equal(t, LogLevelInfo, logger.level)
+	assert.Equal(t, LogLevelInfo, LogLevel(logger.level.Load()))
 }
 
 func TestLoggerFromEnvUnsetVariable(t *testing.T) {
