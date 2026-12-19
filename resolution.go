@@ -41,7 +41,23 @@ func newInstanceCache() *instanceCache {
 	}
 }
 
+func (ic *instanceCache) get(k Key) (any, bool) {
+	ic.mu.Lock()
+	defer ic.mu.Unlock()
+	v, ok := ic.values[k]
+	return v, ok
+}
+
+func (ic *instanceCache) set(k Key, v any) {
+	ic.mu.Lock()
+	defer ic.mu.Unlock()
+	ic.values[k] = v
+}
+
 func (ic *instanceCache) getOrCreate(k Key, st *resolveState, create func() (any, error)) (any, bool, error) {
+	if st == nil {
+		st = &resolveState{op: &operation{}}
+	}
 	ic.mu.Lock()
 	if v, ok := ic.values[k]; ok {
 		ic.mu.Unlock()

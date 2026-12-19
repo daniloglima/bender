@@ -29,3 +29,31 @@ type ContainerLifecycleScope interface {
 
 // ScopeKind is a backward-compatible type alias for predefined scopes.
 type ScopeKind = Scope
+
+type CacheScope struct {
+	name  string
+	cache *instanceCache
+}
+
+func NewCacheScope(name string) *CacheScope {
+	return &CacheScope{
+		name:  name,
+		cache: newInstanceCache(),
+	}
+}
+
+func (s *CacheScope) String() string {
+	return s.name
+}
+
+func (s *CacheScope) Get(key Key) (any, bool) {
+	return s.cache.get(key)
+}
+
+func (s *CacheScope) Set(key Key, instance any) {
+	s.cache.set(key, instance)
+}
+
+func (s *CacheScope) GetOrCreate(key Key, create func() (any, error)) (any, bool, error) {
+	return s.cache.getOrCreate(key, nil, create)
+}

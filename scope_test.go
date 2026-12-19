@@ -39,3 +39,27 @@ func TestBuiltinScopeMethods(t *testing.T) {
 	require.True(t, ok)
 	assert.True(t, lifecycleAware.TrackInContainer())
 }
+
+func TestCacheScopeDirectGetOrCreateNested(t *testing.T) {
+	scope := NewCacheScope("direct")
+	outer := keyOfType(typeOf[string](), "")
+	inner := keyOfType(typeOf[int](), "")
+
+	done := make(chan error, 1)
+	go func() {
+		_, created, err := scope.GetOrCreate(outer, func() (any, error) {
+			v, _, err := scope.GetOrCreate(inner, func() (any, error) { return 42, nil })
+			return v, err
+		})
+		if err == nil && !created {
+			t.Error("expected creation")
+		}
+		done <- err
+	}()
+	require.NoError(t, <-done)
+
+	v, ok := scope.Get(inner)
+	require.True(t, ok)
+	assert.Equal(t, 42, v)
+	assert.Equal(t, "direct", scope.String())
+}

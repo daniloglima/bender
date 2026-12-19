@@ -280,7 +280,8 @@ ctx2, _ := bender.Resolve[*RequestContext](scope)
 
 You can implement custom scopes through `Scope`.
 
-For concurrent-safe, single-creation semantics under load, implement `AtomicScope`.
+For concurrent-safe, single-creation semantics under load, implement `AtomicScope` (or embed `*bender.CacheScope`).
+`AtomicScope.GetOrCreate` **must not** hold a lock while executing `create()`, because `create()` may resolve nested dependencies in the same scope.
 
 By default, custom scope instances are not tracked by container lifecycle disposal.
 If you want container-managed disposal for custom scope instances, implement
@@ -288,12 +289,11 @@ If you want container-managed disposal for custom scope instances, implement
 
 #### How to add a custom scope
 
-1. Create a type that implements `Scope`.
-2. If you need atomic `get-or-create` behavior under concurrency, also implement `AtomicScope`.
-3. Decide lifecycle behavior:
+1. Embed `*bender.CacheScope` (recommended), or implement `Scope` and `AtomicScope` without holding locks across `create()`.
+2. Decide lifecycle behavior:
    - default: custom scope instances are **not** tracked by container disposal
    - opt-in: implement `ContainerLifecycleScope` and return `true`
-4. Bind dependencies using `.In(myScope)`.
+3. Bind dependencies using `.In(myScope)`.
 
 Example:
 
@@ -301,50 +301,16 @@ Example:
 package main
 
 import (
-    "sync"
-
     "github.com/daniloglima/bender"
 )
 
 // TenantScope caches one instance per key in this scope object.
 type TenantScope struct {
-    mu    sync.Mutex
-    cache map[bender.Key]any
+    *bender.CacheScope
 }
 
 func NewTenantScope() *TenantScope {
-    return &TenantScope{cache: make(map[bender.Key]any)}
-}
-
-func (s *TenantScope) String() string { return "tenant" }
-
-func (s *TenantScope) Get(key bender.Key) (any, bool) {
-    s.mu.Lock()
-    defer s.mu.Unlock()
-    v, ok := s.cache[key]
-    return v, ok
-}
-
-func (s *TenantScope) Set(key bender.Key, instance any) {
-    s.mu.Lock()
-    defer s.mu.Unlock()
-    s.cache[key] = instance
-}
-
-// Optional: atomic creation path (recommended for concurrent services).
-func (s *TenantScope) GetOrCreate(key bender.Key, create func() (any, error)) (any, bool, error) {
-    s.mu.Lock()
-    defer s.mu.Unlock()
-
-    if v, ok := s.cache[key]; ok {
-        return v, false, nil
-    }
-    v, err := create()
-    if err != nil {
-        return nil, false, err
-    }
-    s.cache[key] = v
-    return v, true, nil
+    return &TenantScope{CacheScope: bender.NewCacheScope("tenant")}
 }
 
 // Optional: let container Dispose() track instances created in this scope.
