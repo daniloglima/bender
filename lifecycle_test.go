@@ -78,8 +78,8 @@ func TestSingletonDisposedExactlyOnce(t *testing.T) {
 	}
 	wg.Wait()
 
-	require.NoError(t, root.Dispose())
 	s := bender.MustResolve[*singletonDisposable](root)
+	require.NoError(t, root.Dispose())
 	assert.Equal(t, int64(1), s.disposed.Load())
 }
 

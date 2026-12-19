@@ -175,6 +175,12 @@ func NewWithOptions(opts []ContainerOption, mods ...Module) *Container {
 func Resolve[T any](c *Container) (T, error) {
 	var zero T
 
+	release, ok := c.admitOp()
+	if !ok {
+		return zero, ErrContainerDisposed
+	}
+	defer release()
+
 	st := c.newState()
 
 	k := keyOfType(typeOf[T](), "")
@@ -193,6 +199,12 @@ func Resolve[T any](c *Container) (T, error) {
 // ResolveNamed resolves a dependency by type and name.
 func ResolveNamed[T any](c *Container, name string) (T, error) {
 	var zero T
+
+	release, ok := c.admitOp()
+	if !ok {
+		return zero, ErrContainerDisposed
+	}
+	defer release()
 
 	st := c.newState()
 
@@ -229,15 +241,54 @@ func MustResolveNamed[T any](c *Container, name string) T {
 // This is the primary way to create request-scoped or custom-scoped containers.
 func (c *Container) CreateScope() *Container {
 	c.logger.Debug("Container.CreateScope: Creating new scoped container")
+	childLM := newLifecycleManager()
+	admitted := false
+	if c.root != nil && c.root != c.self {
+		if c.root.lifecycle != nil && c.root.lifecycle.admit() {
+			admitted = c.lifecycle != nil && c.lifecycle.addChild(childLM)
+			c.root.lifecycle.release()
+		}
+	} else if c.lifecycle != nil {
+		admitted = c.lifecycle.addChild(childLM)
+	}
+	if !admitted {
+		childLM = newDisposedLifecycleManager()
+	}
 	return newContainer(&core{
 		root:       c.root,
 		parent:     c.self,
 		bindings:   c.bindings,
 		singletons: c.root.singletons,
 		scoped:     newInstanceCache(),
-		lifecycle:  newLifecycleManager(),
+		lifecycle:  childLM,
 		logger:     c.logger,
 	})
+}
+
+func (c *Container) admitOp() (func(), bool) {
+	if c.link != nil && c.link.frame.active.Load() {
+		return func() {}, true
+	}
+	if c.lifecycle == nil {
+		return nil, false
+	}
+	if c.root != nil && c.root != c.self {
+		if c.root.lifecycle == nil || !c.root.lifecycle.admit() {
+			return nil, false
+		}
+		if !c.lifecycle.admit() {
+			c.root.lifecycle.release()
+			return nil, false
+		}
+		return func() {
+			c.lifecycle.release()
+			c.root.lifecycle.release()
+		}, true
+	}
+	if !c.lifecycle.admit() {
+		return nil, false
+	}
+	return c.lifecycle.release, true
 }
 
 // Dispose releases all disposable instances managed by this container.
@@ -443,6 +494,12 @@ func shouldTrackInContainerLifecycle(scope Scope) bool {
 
 // Invoke resolves function parameters from the container, calls fn, and returns fn's error (if any).
 func (c *Container) Invoke(fn any) error {
+	release, ok := c.admitOp()
+	if !ok {
+		return ErrContainerDisposed
+	}
+	defer release()
+
 	rv := reflect.ValueOf(fn)
 	if !rv.IsValid() || rv.Kind() != reflect.Func {
 		return fmt.Errorf("bender: invoke expects a function, got %T", fn)

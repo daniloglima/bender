@@ -362,6 +362,14 @@ scope := root.CreateScope()
 defer scope.Dispose()
 ```
 
+Shutdown contract:
+
+- Once `Dispose()` begins, new `Resolve`, `ResolveNamed`, `Invoke`, and `CreateScope` calls fail with `ErrContainerDisposed`.
+- Already-admitted resolutions finish before resources are disposed.
+- `root.Dispose()` drains and disposes child scopes before disposing root-owned resources. Applications should stop accepting new requests before calling `root.Dispose()`.
+- Concurrent `Dispose()` calls wait for the in-progress disposal to finish and share its result.
+- Providers and `Disposable.Dispose()` callbacks must not call `Dispose()` re-entrantly on the same container or scope.
+
 ## Invoke
 
 `Invoke` resolves function parameters from the container and executes the function.
@@ -408,6 +416,7 @@ Detailed policy (levels, message style, and noise control):
 - `CaptiveDependencyError`
 - `ScopeRequiredError` (`ErrScopeRequired`)
 - `ProviderPanicError` (`ErrProviderPanicked`)
+- `ErrContainerDisposed`
 
 ## Best Practices
 

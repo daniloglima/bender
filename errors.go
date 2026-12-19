@@ -10,6 +10,8 @@ var ErrProviderPanicked = errors.New("bender: provider panicked")
 
 var ErrScopeRequired = errors.New("bender: request-scoped binding requires a scope created with CreateScope")
 
+var ErrContainerDisposed = errors.New("bender: container is disposed")
+
 type CaptiveDependencyError struct {
 	Key  Key
 	Path []Key
