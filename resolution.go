@@ -14,9 +14,10 @@ type frame struct {
 }
 
 type opLink struct {
-	op    *operation
-	stack []Key
-	frame *frame
+	op             *operation
+	stack          []Key
+	frame          *frame
+	singletonDepth int
 }
 
 type initCall struct {

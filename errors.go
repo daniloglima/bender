@@ -8,6 +8,39 @@ import (
 
 var ErrProviderPanicked = errors.New("bender: provider panicked")
 
+var ErrScopeRequired = errors.New("bender: request-scoped binding requires a scope created with CreateScope")
+
+type CaptiveDependencyError struct {
+	Key  Key
+	Path []Key
+}
+
+func (e CaptiveDependencyError) Error() string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("bender: singleton cannot depend on request-scoped %s (name=%q)", e.Key.t, e.Key.name))
+	if len(e.Path) > 0 {
+		sb.WriteString("\nresolution path:")
+		for _, k := range e.Path {
+			sb.WriteString("\n  -> ")
+			sb.WriteString(fmt.Sprintf("%s (name=%q)", k.t, k.name))
+		}
+	}
+	return sb.String()
+}
+
+type ScopeRequiredError struct {
+	Key  Key
+	Path []Key
+}
+
+func (e ScopeRequiredError) Error() string {
+	return fmt.Sprintf("%s: %s (name=%q)", ErrScopeRequired.Error(), e.Key.t, e.Key.name)
+}
+
+func (e ScopeRequiredError) Unwrap() error {
+	return ErrScopeRequired
+}
+
 type ProviderPanicError struct {
 	Key Key
 }

@@ -268,6 +268,14 @@ ctx2, _ := bender.Resolve[*RequestContext](scope)
 // ctx1 == ctx2 inside this scope
 ```
 
+### Lifetime rules
+
+- Singletons are constructed in the root container, even when first resolved from a child scope. Transients they capture belong to the root lifecycle.
+- A singleton cannot depend on a request-scoped binding, directly or through transients. Resolution fails with `CaptiveDependencyError`. Inject a factory and resolve per scope instead (see Lazy Providers).
+- Relations to custom scopes are not validated.
+- By default the root container acts as an implicit request scope. `WithStrictScopes()` rejects request-scoped resolution on the root with `ErrScopeRequired`.
+- `container.Validate()` checks the static graph (missing bindings, cycles, captive dependencies) without running providers. Call it at startup before accepting traffic.
+
 ### Custom Scopes
 
 You can implement custom scopes through `Scope`.
@@ -431,6 +439,9 @@ Detailed policy (levels, message style, and noise control):
 
 - `MissingBindingError`
 - `CycleError`
+- `CaptiveDependencyError`
+- `ScopeRequiredError` (`ErrScopeRequired`)
+- `ProviderPanicError` (`ErrProviderPanicked`)
 
 ## Best Practices
 

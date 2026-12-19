@@ -18,6 +18,8 @@ type core struct {
 	bindings map[Key]binding
 	logger   Logger
 
+	strictScopes bool
+
 	singletons *instanceCache
 
 	scopedMu sync.RWMutex
@@ -27,11 +29,12 @@ type core struct {
 }
 
 type resolveState struct {
-	op            *operation
-	stack         []Key
-	seen          map[Key]bool
-	providerDepth int
-	frame         *frame
+	op             *operation
+	stack          []Key
+	seen           map[Key]bool
+	providerDepth  int
+	singletonDepth int
+	frame          *frame
 }
 
 func newContainer(cr *core) *Container {
@@ -44,6 +47,7 @@ func (c *Container) newState() *resolveState {
 	st := &resolveState{seen: make(map[Key]bool)}
 	if l := c.link; l != nil && l.frame.active.Load() {
 		st.op = l.op
+		st.singletonDepth = l.singletonDepth
 		st.stack = append([]Key(nil), l.stack...)
 		for _, k := range st.stack {
 			st.seen[k] = true
@@ -64,7 +68,7 @@ func (c *Container) view(st *resolveState) *Container {
 	}
 	return &Container{
 		core: c.core,
-		link: &opLink{op: st.op, stack: append([]Key(nil), st.stack...), frame: st.frame},
+		link: &opLink{op: st.op, stack: append([]Key(nil), st.stack...), frame: st.frame, singletonDepth: st.singletonDepth},
 	}
 }
 
@@ -112,6 +116,12 @@ func WithInfo() ContainerOption {
 	return WithLogLevel(LogLevelInfo)
 }
 
+func WithStrictScopes() ContainerOption {
+	return func(c *Container) {
+		c.strictScopes = true
+	}
+}
+
 func New(mods ...Module) *Container {
 	return NewWithOptions(nil, mods...)
 }
@@ -135,11 +145,12 @@ func NewWithOptions(opts []ContainerOption, mods ...Module) *Container {
 	b.Install(mods...)
 
 	root := newContainer(&core{
-		bindings:   b.bindings,
-		singletons: newInstanceCache(),
-		scoped:     make(map[Key]any),
-		lifecycle:  newLifecycleManager(),
-		logger:     temp.logger,
+		bindings:     b.bindings,
+		singletons:   newInstanceCache(),
+		scoped:       make(map[Key]any),
+		lifecycle:    newLifecycleManager(),
+		logger:       temp.logger,
+		strictScopes: temp.strictScopes,
 	})
 
 	root.root = root
@@ -284,6 +295,17 @@ func (c *Container) resolve(k Key, st *resolveState) (any, error) {
 
 	c.logger.Debug("Container.resolve: Resolving dependency %s [scope=%s, depth=%d]", formatKey(k), b.scope, len(st.stack))
 
+	if isBuiltinRequest(b.scope) {
+		if st.singletonDepth > 0 {
+			path := append([]Key{}, st.stack...)
+			c.logger.Error("Container.resolve: Singleton cannot capture request-scoped %s, path: %s", formatKey(k), formatPath(path))
+			return nil, CaptiveDependencyError{Key: k, Path: path}
+		}
+		if c.parent == nil && c.root.strictScopes {
+			return nil, ScopeRequiredError{Key: k, Path: append([]Key{}, st.stack...)}
+		}
+	}
+
 	switch {
 	case isBuiltinSingleton(b.scope):
 		return c.getOrCreateSingleton(b, st)
@@ -297,7 +319,9 @@ func (c *Container) resolve(k Key, st *resolveState) (any, error) {
 func (c *Container) getOrCreateSingleton(b binding, st *resolveState) (any, error) {
 	v, created, err := c.root.singletons.getOrCreate(b.key, st, func() (any, error) {
 		c.logger.Info("Container.getOrCreateSingleton: Creating new singleton for %s", formatKey(b.key))
-		return b.provider.Provide(c, st)
+		st.singletonDepth++
+		defer func() { st.singletonDepth-- }()
+		return b.provider.Provide(c.root, st)
 	})
 	if err != nil {
 		c.logger.Error("Container.getOrCreateSingleton: Failed to create singleton %s: %v", formatKey(b.key), err)
