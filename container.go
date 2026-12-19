@@ -26,7 +26,7 @@ type core struct {
 }
 
 type resolveState struct {
-	op             *operation
+	op             operation
 	stack          []Key
 	seen           map[Key]bool
 	providerDepth  int
@@ -51,7 +51,7 @@ func (c *Container) newState() *resolveState {
 		}
 		return st
 	}
-	st.op = &operation{}
+	st.op = newOperation()
 	return st
 }
 

@@ -5,8 +5,12 @@ import (
 	"sync/atomic"
 )
 
-type operation struct {
-	_ byte
+type operation uint64
+
+var nextOpID atomic.Uint64
+
+func newOperation() operation {
+	return operation(nextOpID.Add(1))
 }
 
 type frame struct {
@@ -14,7 +18,7 @@ type frame struct {
 }
 
 type opLink struct {
-	op             *operation
+	op             operation
 	stack          []Key
 	frame          *frame
 	singletonDepth int
@@ -22,7 +26,7 @@ type opLink struct {
 
 type initCall struct {
 	key  Key
-	op   *operation
+	op   operation
 	done chan struct{}
 	val  any
 	err  error
@@ -76,7 +80,7 @@ func (ic *instanceCache) close() {
 
 func (ic *instanceCache) getOrCreate(k Key, st *resolveState, create func() (any, error)) (any, bool, error) {
 	if st == nil {
-		st = &resolveState{op: &operation{}}
+		st = &resolveState{op: newOperation()}
 	}
 	ic.mu.Lock()
 	if ic.closed {
@@ -133,15 +137,27 @@ func (ic *instanceCache) finish(call *initCall, v any, err error) (any, error) {
 
 type waitGraph struct {
 	mu    sync.Mutex
-	edges map[*operation][]*initCall
+	edges map[operation][]*initCall
 }
 
-var waits = &waitGraph{edges: make(map[*operation][]*initCall)}
+var waits = &waitGraph{edges: make(map[operation][]*initCall)}
+
+func isCallDone(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
 
 func (g *waitGraph) enter(st *resolveState, call *initCall) error {
+	if isCallDone(call.done) {
+		return nil
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if chain := g.path(call, st.op, make(map[*operation]bool)); chain != nil {
+	if chain := g.path(call, st.op, make(map[operation]bool)); chain != nil {
 		return CycleError{Cycle: cyclePath(st.stack, chain)}
 	}
 	g.edges[st.op] = append(g.edges[st.op], call)
@@ -165,7 +181,10 @@ func (g *waitGraph) leave(st *resolveState, call *initCall) {
 	g.edges[st.op] = edges
 }
 
-func (g *waitGraph) path(call *initCall, target *operation, visited map[*operation]bool) []*initCall {
+func (g *waitGraph) path(call *initCall, target operation, visited map[operation]bool) []*initCall {
+	if isCallDone(call.done) {
+		return nil
+	}
 	if call.op == target {
 		return []*initCall{call}
 	}
