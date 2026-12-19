@@ -205,6 +205,7 @@ mustNamed := bender.MustResolveNamed[*MyType](container, "primary")
 - A `*bender.Container` injected into a provider is bound to the running resolution while the provider executes. Nested `Resolve` calls through it share the dependency path, so re-entrant cycles are reported.
 - After the provider returns, the captured container starts a fresh resolution on each call.
 - Re-entrant use of a container obtained outside the provider (globals, closures over the root) is not tracked; cycle detection for arbitrary user code is not guaranteed.
+- A provider panic propagates unchanged to the goroutine running it. Goroutines waiting on the same initialization receive `ProviderPanicError` (`errors.Is(err, bender.ErrProviderPanicked)`). Nothing is cached, so the next resolution retries. Provider errors are not cached either.
 
 ## Bindings
 

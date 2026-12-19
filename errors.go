@@ -1,9 +1,24 @@
 package bender
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
+
+var ErrProviderPanicked = errors.New("bender: provider panicked")
+
+type ProviderPanicError struct {
+	Key Key
+}
+
+func (e ProviderPanicError) Error() string {
+	return fmt.Sprintf("bender: provider for %s (name=%q) panicked during initialization", e.Key.t, e.Key.name)
+}
+
+func (e ProviderPanicError) Unwrap() error {
+	return ErrProviderPanicked
+}
 
 type MissingBindingError struct {
 	Key  Key

@@ -60,7 +60,14 @@ func (ic *instanceCache) getOrCreate(k Key, st *resolveState, create func() (any
 	ic.inflight[k] = call
 	ic.mu.Unlock()
 
+	finished := false
+	defer func() {
+		if !finished {
+			ic.finish(call, nil, ProviderPanicError{Key: k})
+		}
+	}()
 	v, err := create()
+	finished = true
 	ic.finish(call, v, err)
 	return v, err == nil, err
 }
