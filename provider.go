@@ -24,13 +24,26 @@ type funcProvider struct {
 	hasError bool
 }
 
-func newFuncProvider(fn any, outType reflect.Type) (Provider, error) {
+func validateFunc(fn any, role string) (reflect.Value, reflect.Type, error) {
 	v := reflect.ValueOf(fn)
-	if v.Kind() != reflect.Func {
-		return nil, fmt.Errorf("provider must be a function, got %T", fn)
+	if !v.IsValid() || v.Kind() != reflect.Func {
+		return reflect.Value{}, nil, fmt.Errorf("%s must be a function, got %T", role, fn)
 	}
-
+	if v.IsNil() {
+		return reflect.Value{}, nil, fmt.Errorf("%s function cannot be nil", role)
+	}
 	t := v.Type()
+	if t.IsVariadic() {
+		return reflect.Value{}, nil, fmt.Errorf("%s function cannot be variadic", role)
+	}
+	return v, t, nil
+}
+
+func newFuncProvider(fn any, outType reflect.Type) (Provider, error) {
+	v, t, err := validateFunc(fn, "provider")
+	if err != nil {
+		return nil, err
+	}
 	if t.NumOut() == 0 || t.NumOut() > 2 {
 		return nil, fmt.Errorf("provider must return (T) or (T, error)")
 	}

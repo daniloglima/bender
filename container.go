@@ -512,12 +512,10 @@ func (c *Container) Invoke(fn any) error {
 	}
 	defer release()
 
-	rv := reflect.ValueOf(fn)
-	if !rv.IsValid() || rv.Kind() != reflect.Func {
-		return fmt.Errorf("bender: invoke expects a function, got %T", fn)
+	rv, rt, err := validateFunc(fn, "invoke")
+	if err != nil {
+		return fmt.Errorf("bender: %w", err)
 	}
-
-	rt := rv.Type()
 	errorType := reflect.TypeOf((*error)(nil)).Elem()
 	if rt.NumOut() > 1 || (rt.NumOut() == 1 && !rt.Out(0).Implements(errorType)) {
 		return fmt.Errorf("bender: invoke function must return nothing or only error")
