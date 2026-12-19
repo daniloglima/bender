@@ -109,15 +109,18 @@ func (ic *instanceCache) getOrCreate(k Key, st *resolveState, create func() (any
 	}()
 	v, err := create()
 	finished = true
-	ic.finish(call, v, err)
+	v, err = ic.finish(call, v, err)
 	return v, err == nil, err
 }
 
-func (ic *instanceCache) finish(call *initCall, v any, err error) {
+func (ic *instanceCache) finish(call *initCall, v any, err error) (any, error) {
 	ic.mu.Lock()
 	defer ic.mu.Unlock()
 	delete(ic.inflight, call.key)
-	if err == nil {
+	if ic.closed {
+		v = nil
+		err = ErrScopeDisposed
+	} else if err == nil {
 		ic.values[call.key] = v
 	} else {
 		v = nil
@@ -125,6 +128,7 @@ func (ic *instanceCache) finish(call *initCall, v any, err error) {
 	call.val = v
 	call.err = err
 	close(call.done)
+	return v, err
 }
 
 type waitGraph struct {

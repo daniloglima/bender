@@ -293,7 +293,7 @@ If you want container-managed disposal for custom scope instances, implement
 1. Embed `*bender.CacheScope` (recommended), or implement `Scope` and `AtomicScope` without holding locks across `create()`.
 2. Decide lifecycle behavior:
    - default: custom scope instances are **not** tracked by container disposal
-   - opt-in: implement `ContainerLifecycleScope` and return `true`. If the scope also implements `DisposableScope` (`Close() error`), `Container.Dispose()` closes and invalidates the scope cache so closed scopes cannot serve disposed instances. (`*bender.CacheScope` implements `DisposableScope`.)
+   - opt-in: implement `ContainerLifecycleScope` and return `true`. Custom scopes opted into container lifecycle are owned by the root container (disposed when `root.Dispose()` runs, not by child `CreateScope()` disposal). External instances bound with `Instance` are never disposed by the container. If the scope also implements `DisposableScope` (`Close() error`), `root.Dispose()` closes and invalidates the scope cache before disposing tracked objects so closed scopes cannot serve disposed instances. (`*bender.CacheScope` implements `DisposableScope`.)
 3. Bind dependencies using `.In(myScope)`.
 
 Example:

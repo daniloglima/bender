@@ -41,6 +41,7 @@ type ScopeKind = Scope
 type CacheScope struct {
 	name  string
 	cache *instanceCache
+	owner *lifecycleManager
 }
 
 func NewCacheScope(name string) *CacheScope {
@@ -64,6 +65,19 @@ func (s *CacheScope) Set(key Key, instance any) {
 
 func (s *CacheScope) GetOrCreate(key Key, create func() (any, error)) (any, bool, error) {
 	return s.cache.getOrCreate(key, nil, create)
+}
+
+func (s *CacheScope) claimOwner(owner *lifecycleManager) error {
+	s.cache.mu.Lock()
+	defer s.cache.mu.Unlock()
+	if s.cache.closed {
+		return ErrScopeDisposed
+	}
+	if s.owner != nil && s.owner != owner {
+		return ErrForeignScope
+	}
+	s.owner = owner
+	return nil
 }
 
 func (s *CacheScope) getOrCreateWithState(key Key, st *resolveState, create func() (any, error)) (any, bool, error) {

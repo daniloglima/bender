@@ -475,10 +475,7 @@ func (c *Container) getOrCreateScoped(b binding, st *resolveState) (any, error) 
 	b.scope.Set(b.key, instance)
 
 	if shouldTrackInContainerLifecycle(b.scope) {
-		c.lifecycle.track(instance)
-		if ds, ok := b.scope.(DisposableScope); ok {
-			c.lifecycle.trackScope(ds)
-		}
+		c.trackCustomScopeInstance(b.scope, b.provider, instance)
 	}
 
 	c.logger.Debug("Container.getOrCreateScoped: Scoped instance created and cached for %s [scope=%s]", formatKey(b.key), b.scope)
@@ -486,6 +483,14 @@ func (c *Container) getOrCreateScoped(b binding, st *resolveState) (any, error) 
 }
 
 func (c *Container) getOrCreateAtomicScoped(b binding, st *resolveState, atomicScope AtomicScope) (any, error) {
+	if shouldTrackInContainerLifecycle(b.scope) {
+		if claimer, ok := b.scope.(interface{ claimOwner(*lifecycleManager) error }); ok {
+			if err := claimer.claimOwner(c.root.lifecycle); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	var instance any
 	var created bool
 	var err error
@@ -503,10 +508,7 @@ func (c *Container) getOrCreateAtomicScoped(b binding, st *resolveState, atomicS
 	}
 
 	if created && shouldTrackInContainerLifecycle(b.scope) {
-		c.lifecycle.track(instance)
-		if ds, ok := b.scope.(DisposableScope); ok {
-			c.lifecycle.trackScope(ds)
-		}
+		c.trackCustomScopeInstance(b.scope, b.provider, instance)
 	}
 
 	if created {
@@ -515,6 +517,16 @@ func (c *Container) getOrCreateAtomicScoped(b binding, st *resolveState, atomicS
 		c.logger.Debug("Container.getOrCreateAtomicScoped: Using cached scoped instance for %s [scope=%s]", formatKey(b.key), b.scope)
 	}
 	return instance, nil
+}
+
+func (c *Container) trackCustomScopeInstance(scope Scope, provider Provider, instance any) {
+	owner := c.root.lifecycle
+	if _, external := provider.(instanceProvider); !external {
+		owner.track(instance)
+	}
+	if ds, ok := scope.(DisposableScope); ok {
+		owner.trackScope(ds)
+	}
 }
 
 func (c *Container) getOrCreateRequestScoped(b binding, st *resolveState) (any, error) {
