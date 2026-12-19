@@ -321,7 +321,14 @@ func (c *Container) getOrCreateSingleton(b binding, st *resolveState) (any, erro
 		c.logger.Info("Container.getOrCreateSingleton: Creating new singleton for %s", formatKey(b.key))
 		st.singletonDepth++
 		defer func() { st.singletonDepth-- }()
-		return b.provider.Provide(c.root, st)
+		v, err := b.provider.Provide(c.root, st)
+		if err != nil {
+			return nil, err
+		}
+		if _, external := b.provider.(instanceProvider); !external {
+			c.root.lifecycle.track(v)
+		}
+		return v, nil
 	})
 	if err != nil {
 		c.logger.Error("Container.getOrCreateSingleton: Failed to create singleton %s: %v", formatKey(b.key), err)

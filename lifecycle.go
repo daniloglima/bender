@@ -1,6 +1,9 @@
 package bender
 
-import "sync"
+import (
+	"reflect"
+	"sync"
+)
 
 // Disposable represents an object that needs cleanup.
 type Disposable interface {
@@ -18,12 +21,14 @@ func (f DisposableFunc) Dispose() error {
 type lifecycleManager struct {
 	mu          sync.Mutex
 	disposables []Disposable
+	seen        map[any]struct{}
 	disposed    bool
 }
 
 func newLifecycleManager() *lifecycleManager {
 	return &lifecycleManager{
 		disposables: make([]Disposable, 0),
+		seen:        make(map[any]struct{}),
 	}
 }
 
@@ -33,6 +38,12 @@ func (lm *lifecycleManager) track(instance any) {
 		defer lm.mu.Unlock()
 		if lm.disposed {
 			return
+		}
+		if rt := reflect.TypeOf(d); rt != nil && rt.Comparable() {
+			if _, exists := lm.seen[d]; exists {
+				return
+			}
+			lm.seen[d] = struct{}{}
 		}
 		lm.disposables = append(lm.disposables, d)
 	}
@@ -47,6 +58,7 @@ func (lm *lifecycleManager) dispose() error {
 	lm.disposed = true
 	disposables := append([]Disposable(nil), lm.disposables...)
 	lm.disposables = nil
+	lm.seen = nil
 	lm.mu.Unlock()
 
 	// Dispose in reverse order (LIFO)
