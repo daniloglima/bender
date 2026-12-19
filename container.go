@@ -193,6 +193,12 @@ func Resolve[T any](c *Container) (T, error) {
 	}
 
 	c.logger.Debug("Container.Resolve: Successfully resolved %s", formatKey(k))
+	if v == nil {
+		if isNillableKind(k.t.Kind()) {
+			return zero, nil
+		}
+		return zero, fmt.Errorf("bender: resolved nil value for non-nillable type %s", k.t)
+	}
 	return v.(T), nil
 }
 
@@ -218,6 +224,12 @@ func ResolveNamed[T any](c *Container, name string) (T, error) {
 	}
 
 	c.logger.Debug("Container.ResolveNamed: Successfully resolved %s", formatKey(k))
+	if v == nil {
+		if isNillableKind(k.t.Kind()) {
+			return zero, nil
+		}
+		return zero, fmt.Errorf("bender: resolved nil value for non-nillable type %s", k.t)
+	}
 	return v.(T), nil
 }
 
@@ -523,22 +535,11 @@ func (c *Container) Invoke(fn any) error {
 			return err
 		}
 
-		arg := reflect.ValueOf(v)
-		if !arg.IsValid() {
-			return fmt.Errorf("bender: resolved invalid value for %s", paramType)
+		arg, err := reflectArg(v, paramType)
+		if err != nil {
+			return err
 		}
-
-		if arg.Type().AssignableTo(paramType) {
-			args = append(args, arg)
-			continue
-		}
-
-		if arg.Type().ConvertibleTo(paramType) {
-			args = append(args, arg.Convert(paramType))
-			continue
-		}
-
-		return fmt.Errorf("bender: resolved %s but cannot pass to invoke param %s", arg.Type(), paramType)
+		args = append(args, arg)
 	}
 
 	out := rv.Call(args)
