@@ -347,6 +347,23 @@ bender.Provide[*Server](b).
     })
 ```
 
+For request-scoped dependencies inside a singleton, use `ScopedProvider[T]` and pass the request scope explicitly:
+
+```go
+type Handler struct {
+    reqCtx bender.ScopedProvider[*RequestContext]
+}
+
+bender.Provide[bender.ScopedProvider[*RequestContext]](b).
+    In(bender.SingletonScope()).
+    Register(func(c *bender.Container) bender.ScopedProvider[*RequestContext] {
+        return bender.ScopedProviderFunc[*RequestContext](c)
+    })
+
+// Inside a request:
+ctx, err := h.reqCtx(reqScope)
+```
+
 ## Lifecycle Management
 
 If an instance implements `Disposable`, Bender tracks it and calls `Dispose()` when the scope/container is disposed.
@@ -418,6 +435,7 @@ Detailed policy (levels, message style, and noise control):
 - `ScopeRequiredError` (`ErrScopeRequired`)
 - `ProviderPanicError` (`ErrProviderPanicked`)
 - `ErrContainerDisposed`
+- `ErrForeignScope`
 
 ## Best Practices
 

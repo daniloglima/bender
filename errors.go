@@ -12,6 +12,8 @@ var ErrScopeRequired = errors.New("bender: request-scoped binding requires a sco
 
 var ErrContainerDisposed = errors.New("bender: container is disposed")
 
+var ErrForeignScope = errors.New("bender: scope belongs to a different container root")
+
 type CaptiveDependencyError struct {
 	Key  Key
 	Path []Key
