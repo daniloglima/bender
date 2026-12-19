@@ -32,6 +32,7 @@ type instanceCache struct {
 	mu       sync.Mutex
 	values   map[Key]any
 	inflight map[Key]*initCall
+	closed   bool
 }
 
 func newInstanceCache() *instanceCache {
@@ -44,6 +45,9 @@ func newInstanceCache() *instanceCache {
 func (ic *instanceCache) get(k Key) (any, bool) {
 	ic.mu.Lock()
 	defer ic.mu.Unlock()
+	if ic.closed {
+		return nil, false
+	}
 	v, ok := ic.values[k]
 	return v, ok
 }
@@ -51,7 +55,23 @@ func (ic *instanceCache) get(k Key) (any, bool) {
 func (ic *instanceCache) set(k Key, v any) {
 	ic.mu.Lock()
 	defer ic.mu.Unlock()
+	if ic.closed {
+		return
+	}
 	ic.values[k] = v
+}
+
+func (ic *instanceCache) evict(k Key) {
+	ic.mu.Lock()
+	defer ic.mu.Unlock()
+	delete(ic.values, k)
+}
+
+func (ic *instanceCache) close() {
+	ic.mu.Lock()
+	defer ic.mu.Unlock()
+	ic.closed = true
+	ic.values = nil
 }
 
 func (ic *instanceCache) getOrCreate(k Key, st *resolveState, create func() (any, error)) (any, bool, error) {
@@ -59,6 +79,10 @@ func (ic *instanceCache) getOrCreate(k Key, st *resolveState, create func() (any
 		st = &resolveState{op: &operation{}}
 	}
 	ic.mu.Lock()
+	if ic.closed {
+		ic.mu.Unlock()
+		return nil, false, ErrScopeDisposed
+	}
 	if v, ok := ic.values[k]; ok {
 		ic.mu.Unlock()
 		return v, false, nil

@@ -33,6 +33,7 @@ type lifecycleManager struct {
 	activeOps         int
 	disposables       []Disposable
 	seen              map[any]struct{}
+	seenScopes        map[any]struct{}
 	children          []*lifecycleManager
 	disposedResources bool
 	disposeDone       chan struct{}
@@ -43,6 +44,7 @@ func newLifecycleManager() *lifecycleManager {
 	lm := &lifecycleManager{
 		disposables: make([]Disposable, 0),
 		seen:        make(map[any]struct{}),
+		seenScopes:  make(map[any]struct{}),
 	}
 	lm.cond = sync.NewCond(&lm.mu)
 	return lm
@@ -84,6 +86,20 @@ func (lm *lifecycleManager) addChild(child *lifecycleManager) bool {
 	return true
 }
 
+func (lm *lifecycleManager) trackScope(ds DisposableScope) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	if lm.disposedResources {
+		return
+	}
+	if rt := reflect.TypeOf(ds); rt != nil && rt.Comparable() {
+		if _, exists := lm.seenScopes[ds]; exists {
+			return
+		}
+		lm.seenScopes[ds] = struct{}{}
+	}
+	lm.disposables = append(lm.disposables, DisposableFunc(ds.Close))
+}
 func (lm *lifecycleManager) track(instance any) {
 	if d, ok := instance.(Disposable); ok {
 		lm.mu.Lock()
@@ -135,6 +151,7 @@ func (lm *lifecycleManager) dispose() error {
 	disposables := append([]Disposable(nil), lm.disposables...)
 	lm.disposables = nil
 	lm.seen = nil
+	lm.seenScopes = nil
 	lm.mu.Unlock()
 
 	for i := len(disposables) - 1; i >= 0; i-- {

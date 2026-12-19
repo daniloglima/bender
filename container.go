@@ -444,6 +444,9 @@ func (c *Container) getOrCreateScoped(b binding, st *resolveState) (any, error) 
 
 	if shouldTrackInContainerLifecycle(b.scope) {
 		c.lifecycle.track(instance)
+		if ds, ok := b.scope.(DisposableScope); ok {
+			c.lifecycle.trackScope(ds)
+		}
 	}
 
 	c.logger.Debug("Container.getOrCreateScoped: Scoped instance created and cached for %s [scope=%s]", formatKey(b.key), b.scope)
@@ -461,6 +464,9 @@ func (c *Container) getOrCreateAtomicScoped(b binding, st *resolveState, atomicS
 
 	if created && shouldTrackInContainerLifecycle(b.scope) {
 		c.lifecycle.track(instance)
+		if ds, ok := b.scope.(DisposableScope); ok {
+			c.lifecycle.trackScope(ds)
+		}
 	}
 
 	if created {
