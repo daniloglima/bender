@@ -311,9 +311,23 @@ func (c *Container) Dispose() error {
 	}
 	if c.lifecycle != nil {
 		c.logger.Debug("Container.Dispose: Disposing scoped instances")
-		return c.lifecycle.dispose()
+		err := c.lifecycle.dispose()
+		if errorsIsReentrant(err) {
+			return err
+		}
+		if c.scoped != nil {
+			c.scoped.close()
+		}
+		if c.parent == nil && c.singletons != nil {
+			c.singletons.close()
+		}
+		return err
 	}
 	return nil
+}
+
+func errorsIsReentrant(err error) bool {
+	return err == ErrReentrantDispose
 }
 
 func (c *Container) enterCallback() func() {

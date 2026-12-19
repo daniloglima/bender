@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"sort"
 	"sync"
 )
 
@@ -35,7 +36,9 @@ type lifecycleManager struct {
 	disposables       []Disposable
 	seen              map[any]struct{}
 	seenScopes        map[any]struct{}
-	children          []*lifecycleManager
+	children          map[*lifecycleManager]uint64
+	childSeq          uint64
+	parent            *lifecycleManager
 	disposedResources bool
 	disposeDone       chan struct{}
 	disposeErr        error
@@ -47,6 +50,7 @@ func newLifecycleManager() *lifecycleManager {
 		disposables: make([]Disposable, 0),
 		seen:        make(map[any]struct{}),
 		seenScopes:  make(map[any]struct{}),
+		children:    make(map[*lifecycleManager]uint64),
 		ownerGoids:  make(map[uint64]int),
 	}
 	lm.cond = sync.NewCond(&lm.mu)
@@ -85,8 +89,22 @@ func (lm *lifecycleManager) addChild(child *lifecycleManager) bool {
 	if lm.state != lifecycleActive {
 		return false
 	}
-	lm.children = append(lm.children, child)
+	if lm.children == nil {
+		lm.children = make(map[*lifecycleManager]uint64)
+	}
+	lm.childSeq++
+	lm.children[child] = lm.childSeq
+	child.parent = lm
 	return true
+}
+
+func (lm *lifecycleManager) removeChild(child *lifecycleManager) {
+	if lm == nil {
+		return
+	}
+	lm.mu.Lock()
+	delete(lm.children, child)
+	lm.mu.Unlock()
 }
 
 func (lm *lifecycleManager) trackScope(ds DisposableScope) {
@@ -190,9 +208,22 @@ func (lm *lifecycleManager) dispose() error {
 	for lm.activeOps > 0 {
 		lm.cond.Wait()
 	}
-	children := lm.children
+	type childEntry struct {
+		lm  *lifecycleManager
+		seq uint64
+	}
+	children := make([]childEntry, 0, len(lm.children))
+	for ch, seq := range lm.children {
+		children = append(children, childEntry{lm: ch, seq: seq})
+	}
 	lm.children = nil
+	parent := lm.parent
+	lm.parent = nil
 	lm.mu.Unlock()
+
+	sort.Slice(children, func(i, j int) bool {
+		return children[i].seq < children[j].seq
+	})
 
 	defer func() {
 		lm.mu.Lock()
@@ -206,7 +237,7 @@ func (lm *lifecycleManager) dispose() error {
 
 	var errs []error
 	for i := len(children) - 1; i >= 0; i-- {
-		if err := children[i].dispose(); err != nil {
+		if err := children[i].lm.dispose(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -231,6 +262,10 @@ func (lm *lifecycleManager) dispose() error {
 	lm.state = lifecycleDisposed
 	close(lm.disposeDone)
 	lm.mu.Unlock()
+
+	if parent != nil {
+		parent.removeChild(lm)
+	}
 
 	return err
 }
