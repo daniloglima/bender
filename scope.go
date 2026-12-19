@@ -31,6 +31,10 @@ type DisposableScope interface {
 	Close() error
 }
 
+type stateAwareScope interface {
+	getOrCreateWithState(key Key, st *resolveState, create func() (any, error)) (any, bool, error)
+}
+
 // ScopeKind is a backward-compatible type alias for predefined scopes.
 type ScopeKind = Scope
 
@@ -60,6 +64,10 @@ func (s *CacheScope) Set(key Key, instance any) {
 
 func (s *CacheScope) GetOrCreate(key Key, create func() (any, error)) (any, bool, error) {
 	return s.cache.getOrCreate(key, nil, create)
+}
+
+func (s *CacheScope) getOrCreateWithState(key Key, st *resolveState, create func() (any, error)) (any, bool, error) {
+	return s.cache.getOrCreate(key, st, create)
 }
 
 func (s *CacheScope) Evict(key Key) {

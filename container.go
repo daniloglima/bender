@@ -472,9 +472,17 @@ func (c *Container) getOrCreateScoped(b binding, st *resolveState) (any, error) 
 }
 
 func (c *Container) getOrCreateAtomicScoped(b binding, st *resolveState, atomicScope AtomicScope) (any, error) {
-	instance, created, err := atomicScope.GetOrCreate(b.key, func() (any, error) {
+	var instance any
+	var created bool
+	var err error
+	create := func() (any, error) {
 		return b.provider.Provide(c, st)
-	})
+	}
+	if sas, ok := b.scope.(stateAwareScope); ok {
+		instance, created, err = sas.getOrCreateWithState(b.key, st, create)
+	} else {
+		instance, created, err = atomicScope.GetOrCreate(b.key, create)
+	}
 	if err != nil {
 		c.logger.Error("Container.getOrCreateAtomicScoped: Failed to create scoped instance for %s [scope=%s]: %v", formatKey(b.key), b.scope, err)
 		return nil, err
