@@ -16,6 +16,8 @@ var ErrForeignScope = errors.New("bender: scope belongs to a different container
 
 var ErrScopeDisposed = errors.New("bender: scope is disposed")
 
+var ErrReentrantDispose = errors.New("bender: reentrant dispose is not allowed")
+
 type CaptiveDependencyError struct {
 	Key  Key
 	Path []Key

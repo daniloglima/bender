@@ -386,7 +386,7 @@ Shutdown contract:
 - `root.Dispose()` drains and disposes child scopes before disposing root-owned resources. Applications should stop accepting new requests before calling `root.Dispose()`.
 - Concurrent `Dispose()` calls wait for the in-progress disposal to finish and share its result.
 - Cleanups run in reverse registration order; an error or panic in one `Dispose()` callback does not skip the rest, and all failures are returned via `errors.Join`.
-- Providers and `Disposable.Dispose()` callbacks must not call `Dispose()` re-entrantly on the same container or scope.
+- Providers, `Invoke` callbacks, and `Disposable.Dispose()` callbacks must not call `Dispose()` re-entrantly on the same container or scope; synchronous re-entrant calls return `ErrReentrantDispose`. Spawning a new goroutine inside a callback and blocking on its `Dispose()` is not supported and will deadlock.
 
 ## Invoke
 
@@ -439,6 +439,7 @@ Custom `Logger` implementations passed via `WithLogger` must be safe for concurr
 - `ErrContainerDisposed`
 - `ErrForeignScope`
 - `ErrScopeDisposed`
+- `ErrReentrantDispose`
 
 ## Best Practices
 

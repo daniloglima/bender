@@ -306,11 +306,29 @@ func (c *Container) admitOp() (func(), bool) {
 // Dispose releases all disposable instances managed by this container.
 // Should be called when the scope is done (e.g., end of request).
 func (c *Container) Dispose() error {
+	if c.link != nil && c.link.frame.active.Load() {
+		return ErrReentrantDispose
+	}
 	if c.lifecycle != nil {
 		c.logger.Debug("Container.Dispose: Disposing scoped instances")
 		return c.lifecycle.dispose()
 	}
 	return nil
+}
+
+func (c *Container) enterCallback() func() {
+	if c == nil {
+		return func() {}
+	}
+	leaveSelf := c.lifecycle.enterCallback()
+	if c.root != nil && c.root != c.self && c.root.lifecycle != nil {
+		leaveRoot := c.root.lifecycle.enterCallback()
+		return func() {
+			leaveRoot()
+			leaveSelf()
+		}
+	}
+	return leaveSelf
 }
 
 // NewTransientScope returns a child container.
@@ -529,6 +547,7 @@ func (c *Container) Invoke(fn any) error {
 
 	st := c.newState()
 	defer st.enterProvider()()
+	defer c.enterCallback()()
 
 	args := make([]reflect.Value, 0, rt.NumIn())
 	for i := 0; i < rt.NumIn(); i++ {
