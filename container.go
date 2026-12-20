@@ -14,7 +14,7 @@ type core struct {
 	self     *Container
 	root     *Container
 	parent   *Container
-	bindings map[Key]binding
+	registry *Registry
 	logger   Logger
 
 	strictScopes bool
@@ -124,6 +124,7 @@ func New(mods ...Module) *Container {
 }
 
 func NewWithOptions(opts []ContainerOption, mods ...Module) *Container {
+	containerKey := keyOfType(typeOf[*Container](), "")
 	temp := &Container{core: &core{
 		logger: loggerFromEnv(),
 	}}
@@ -142,7 +143,6 @@ func NewWithOptions(opts []ContainerOption, mods ...Module) *Container {
 	b.Install(mods...)
 
 	root := newContainer(&core{
-		bindings:     b.bindings,
 		singletons:   newInstanceCache(),
 		scoped:       newInstanceCache(),
 		lifecycle:    newLifecycleManager(),
@@ -152,18 +152,21 @@ func NewWithOptions(opts []ContainerOption, mods ...Module) *Container {
 
 	root.root = root
 
-	root.bindings[containerKey] = binding{
-		key:      containerKey,
-		scope:    SingletonScope(),
-		provider: instanceProvider{v: root},
+	b.bindings[containerKey] = Binding{
+		key:       containerKey,
+		scope:     SingletonScope(),
+		lifetime:  LifetimeApplication,
+		ownership: ExternallyOwned,
+		provider:  instanceProvider{v: root},
 	}
+	root.registry = b.Freeze()
 
-	root.logger.Info("Container.NewWithOptions: Created container with %d bindings", len(b.bindings))
+	root.logger.Info("Container.NewWithOptions: Created container with %d bindings", root.registry.Len())
 
 	if root.logger != (NoopLogger{}) {
 		root.logger.Debug("Container.NewWithOptions: Registered bindings:")
-		for k, bd := range root.bindings {
-			root.logger.Debug("Container.NewWithOptions:   - %s [scope=%s]", formatKey(k), bd.scope)
+		for _, bd := range root.registry.All() {
+			root.logger.Debug("Container.NewWithOptions:   - %s [scope=%s]", formatKey(bd.key), bd.scope)
 		}
 	}
 
@@ -269,7 +272,7 @@ func (c *Container) CreateScope() *Container {
 	return newContainer(&core{
 		root:       c.root,
 		parent:     c.self,
-		bindings:   c.bindings,
+		registry:   c.registry,
 		singletons: c.root.singletons,
 		scoped:     newInstanceCache(),
 		lifecycle:  childLM,
@@ -378,7 +381,7 @@ func (c *Container) resolve(k Key, st *resolveState) (any, error) {
 		delete(st.seen, k)
 	}()
 
-	b, ok := c.bindings[k]
+	b, ok := c.registry.Lookup(k)
 	if !ok {
 		path := append([]Key{}, st.stack[:len(st.stack)-1]...)
 		c.logger.Error("Container.resolve: Missing binding for %s, path: %s", formatKey(k), formatPath(path))
@@ -408,7 +411,7 @@ func (c *Container) resolve(k Key, st *resolveState) (any, error) {
 	}
 }
 
-func (c *Container) getOrCreateSingleton(b binding, st *resolveState) (any, error) {
+func (c *Container) getOrCreateSingleton(b Binding, st *resolveState) (any, error) {
 	v, created, err := c.root.singletons.getOrCreate(b.key, st, func() (any, error) {
 		c.logger.Info("Container.getOrCreateSingleton: Creating new singleton for %s", formatKey(b.key))
 		st.singletonDepth++
@@ -417,7 +420,7 @@ func (c *Container) getOrCreateSingleton(b binding, st *resolveState) (any, erro
 		if err != nil {
 			return nil, err
 		}
-		if _, external := b.provider.(instanceProvider); !external {
+		if b.ownership == ContainerOwned {
 			c.root.lifecycle.track(v)
 		}
 		return v, nil
@@ -435,7 +438,7 @@ func (c *Container) getOrCreateSingleton(b binding, st *resolveState) (any, erro
 	return v, nil
 }
 
-func (c *Container) createTransient(b binding, st *resolveState) (any, error) {
+func (c *Container) createTransient(b Binding, st *resolveState) (any, error) {
 	c.logger.Debug("Container.createTransient: Creating new transient instance for %s", formatKey(b.key))
 
 	instance, err := b.provider.Provide(c, st)
@@ -444,13 +447,15 @@ func (c *Container) createTransient(b binding, st *resolveState) (any, error) {
 		return nil, err
 	}
 
-	c.lifecycle.track(instance)
+	if b.ownership == ContainerOwned {
+		c.lifecycle.track(instance)
+	}
 
 	c.logger.Debug("Container.createTransient: Transient instance created for %s", formatKey(b.key))
 	return instance, nil
 }
 
-func (c *Container) getOrCreateScoped(b binding, st *resolveState) (any, error) {
+func (c *Container) getOrCreateScoped(b Binding, st *resolveState) (any, error) {
 	if isBuiltinRequest(b.scope) {
 		return c.getOrCreateRequestScoped(b, st)
 	}
@@ -475,14 +480,14 @@ func (c *Container) getOrCreateScoped(b binding, st *resolveState) (any, error) 
 	b.scope.Set(b.key, instance)
 
 	if shouldTrackInContainerLifecycle(b.scope) {
-		c.trackCustomScopeInstance(b.scope, b.provider, instance)
+		c.trackCustomScopeInstance(b.scope, b.ownership, instance)
 	}
 
 	c.logger.Debug("Container.getOrCreateScoped: Scoped instance created and cached for %s [scope=%s]", formatKey(b.key), b.scope)
 	return instance, nil
 }
 
-func (c *Container) getOrCreateAtomicScoped(b binding, st *resolveState, atomicScope AtomicScope) (any, error) {
+func (c *Container) getOrCreateAtomicScoped(b Binding, st *resolveState, atomicScope AtomicScope) (any, error) {
 	if shouldTrackInContainerLifecycle(b.scope) {
 		if claimer, ok := b.scope.(interface{ claimOwner(*lifecycleManager) error }); ok {
 			if err := claimer.claimOwner(c.root.lifecycle); err != nil {
@@ -508,7 +513,7 @@ func (c *Container) getOrCreateAtomicScoped(b binding, st *resolveState, atomicS
 	}
 
 	if created && shouldTrackInContainerLifecycle(b.scope) {
-		c.trackCustomScopeInstance(b.scope, b.provider, instance)
+		c.trackCustomScopeInstance(b.scope, b.ownership, instance)
 	}
 
 	if created {
@@ -519,9 +524,9 @@ func (c *Container) getOrCreateAtomicScoped(b binding, st *resolveState, atomicS
 	return instance, nil
 }
 
-func (c *Container) trackCustomScopeInstance(scope Scope, provider Provider, instance any) {
+func (c *Container) trackCustomScopeInstance(scope Scope, ownership Ownership, instance any) {
 	owner := c.root.lifecycle
-	if _, external := provider.(instanceProvider); !external {
+	if ownership == ContainerOwned {
 		owner.track(instance)
 	}
 	if ds, ok := scope.(DisposableScope); ok {
@@ -529,14 +534,14 @@ func (c *Container) trackCustomScopeInstance(scope Scope, provider Provider, ins
 	}
 }
 
-func (c *Container) getOrCreateRequestScoped(b binding, st *resolveState) (any, error) {
+func (c *Container) getOrCreateRequestScoped(b Binding, st *resolveState) (any, error) {
 	v, created, err := c.scoped.getOrCreate(b.key, st, func() (any, error) {
 		c.logger.Debug("Container.getOrCreateRequestScoped: Creating new request instance for %s", formatKey(b.key))
 		v, err := b.provider.Provide(c, st)
 		if err != nil {
 			return nil, err
 		}
-		if _, external := b.provider.(instanceProvider); !external {
+		if b.ownership == ContainerOwned {
 			c.lifecycle.track(v)
 		}
 		return v, nil

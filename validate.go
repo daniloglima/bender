@@ -1,9 +1,6 @@
 package bender
 
-import (
-	"errors"
-	"sort"
-)
+import "errors"
 
 type validateKey struct {
 	key         Key
@@ -26,14 +23,8 @@ func (c *Container) Validate() error {
 		seen:   make(map[string]bool),
 	}
 
-	keys := make([]Key, 0, len(c.bindings))
-	for k := range c.bindings {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool { return formatKey(keys[i]) < formatKey(keys[j]) })
-
-	for _, k := range keys {
-		v.visit(k, nil, false)
+	for _, bd := range c.registry.All() {
+		v.visit(bd.key, nil, false)
 	}
 	return errors.Join(v.errs...)
 }
@@ -57,7 +48,7 @@ func (v *validator) visit(k Key, parent []Key, inSingleton bool) {
 		return
 	}
 
-	b, ok := v.c.bindings[k]
+	b, ok := v.c.registry.Lookup(k)
 	if !ok {
 		v.report(MissingBindingError{Key: k, Path: parent})
 		return
@@ -77,7 +68,7 @@ func (v *validator) visit(k Key, parent []Key, inSingleton bool) {
 	}
 
 	v.onPath[k] = true
-	for _, dep := range dependenciesOf(b.provider) {
+	for _, dep := range b.dependencies {
 		v.visit(dep, path, inSingleton)
 	}
 	v.onPath[k] = false
