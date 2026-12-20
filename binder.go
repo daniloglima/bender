@@ -34,10 +34,11 @@ func NewBinderWithLogger(logger Logger) *Binder {
 }
 
 type BindingBuilder[T any] struct {
-	binder *Binder
-	key    Key
-	scope  Scope
-	origin string
+	binder    *Binder
+	key       Key
+	scope     Scope
+	origin    string
+	committed bool
 }
 
 func typeOf[T any]() reflect.Type {
@@ -70,6 +71,9 @@ func Instance[T any](b *Binder, v T) *BindingBuilder[T] {
 }
 
 func (bb *BindingBuilder[T]) In(scope Scope) *BindingBuilder[T] {
+	if bb.committed {
+		panic("bender: binding already committed; configure scope before Register or Instance")
+	}
 	if scope == nil {
 		panic("bender: scope cannot be nil")
 	}
@@ -78,18 +82,36 @@ func (bb *BindingBuilder[T]) In(scope Scope) *BindingBuilder[T] {
 }
 
 func (bb *BindingBuilder[T]) Named(name string) *BindingBuilder[T] {
+	if bb.committed {
+		panic("bender: binding already committed; configure name before Register or Instance")
+	}
 	bb.key.name = name
 	return bb
 }
 
 func (bb *BindingBuilder[T]) Origin(origin string) *BindingBuilder[T] {
+	if bb.committed {
+		panic("bender: binding already committed; configure origin before Register or Instance")
+	}
 	bb.origin = origin
+	return bb
+}
+
+func (bb *BindingBuilder[T]) Instance(v T) *BindingBuilder[T] {
+	if bb.committed {
+		panic("bender: binding already committed")
+	}
+	bb.binder.logger.Debug("BindingBuilder.Instance: Binding instance for %s", formatKey(bb.key))
+	bb.commit(instanceProvider{v: v})
 	return bb
 }
 
 // Register registers a provider function for T.
 // fn must be func(...) T or func(...) (T, error).
 func (bb *BindingBuilder[T]) Register(fn any) *BindingBuilder[T] {
+	if bb.committed {
+		panic("bender: binding already committed")
+	}
 	t := typeOf[T]()
 	bb.binder.logger.Debug("BindingBuilder.Register: Registering provider for %s", formatKey(bb.key))
 	p, err := newFuncProvider(fn, t)
@@ -123,6 +145,7 @@ func (bb *BindingBuilder[T]) commit(p Provider) {
 	}
 
 	bb.binder.bindings[bb.key] = bd
+	bb.committed = true
 	bb.binder.logger.Info("BindingBuilder.commit: Binding registered for %s [scope=%s]", formatKey(bb.key), bb.scope)
 }
 

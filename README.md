@@ -198,6 +198,15 @@ must := bender.MustResolve[*MyType](container)
 mustNamed := bender.MustResolveNamed[*MyType](container, "primary")
 ```
 
+### Concurrency and cycles
+
+- Static cycles inside one resolution return `CycleError`.
+- Concurrent initializations waiting on each other (wait-for cycles across goroutines) return `CycleError` instead of deadlocking.
+- A `*bender.Container` injected into a provider is bound to the running resolution while the provider executes. Nested `Resolve` calls through it share the dependency path, so re-entrant cycles are reported.
+- After the provider returns, the captured container starts a fresh resolution on each call.
+- Re-entrant use of a container obtained outside the provider (globals, closures over the root) is not tracked; cycle detection for arbitrary user code is not guaranteed.
+- A provider panic propagates unchanged to the goroutine running it. Goroutines waiting on the same initialization receive `ProviderPanicError` (`errors.Is(err, bender.ErrProviderPanicked)`). Nothing is cached, so the next resolution retries. Provider errors are not cached either.
+
 ## Bindings
 
 ### Default Binding
@@ -259,11 +268,21 @@ ctx2, _ := bender.Resolve[*RequestContext](scope)
 // ctx1 == ctx2 inside this scope
 ```
 
+### Lifetime rules
+
+- Singletons are constructed in the root container, even when first resolved from a child scope. Transients they capture belong to the root lifecycle.
+- A singleton cannot depend on a request-scoped binding, directly or through transients. Resolution fails with `CaptiveDependencyError`. Inject a factory and resolve per scope instead (see Lazy Providers).
+- Relations to custom scopes are not validated.
+- By default the root container acts as an implicit request scope. `WithStrictScopes()` rejects request-scoped resolution on the root with `ErrScopeRequired`.
+- `container.Validate()` checks the static graph (missing bindings, cycles, captive dependencies) without running providers. Call it at startup before accepting traffic.
+
 ### Custom Scopes
 
 You can implement custom scopes through `Scope`.
 
-For concurrent-safe, single-creation semantics under load, implement `AtomicScope`.
+For concurrent-safe, single-creation semantics under load, implement `AtomicScope` (or embed `*bender.CacheScope`).
+`AtomicScope.GetOrCreate` **must not** hold a lock while executing `create()`, because `create()` may resolve nested dependencies in the same scope.
+`*bender.CacheScope` participates in the container wait-for graph so concurrent cycles across custom scopes and singletons are detected; external `AtomicScope` implementations do not propagate resolution identity and do not guarantee cycle detection across opaque code.
 
 By default, custom scope instances are not tracked by container lifecycle disposal.
 If you want container-managed disposal for custom scope instances, implement
@@ -271,12 +290,11 @@ If you want container-managed disposal for custom scope instances, implement
 
 #### How to add a custom scope
 
-1. Create a type that implements `Scope`.
-2. If you need atomic `get-or-create` behavior under concurrency, also implement `AtomicScope`.
-3. Decide lifecycle behavior:
+1. Embed `*bender.CacheScope` (recommended), or implement `Scope` and `AtomicScope` without holding locks across `create()`.
+2. Decide lifecycle behavior:
    - default: custom scope instances are **not** tracked by container disposal
-   - opt-in: implement `ContainerLifecycleScope` and return `true`
-4. Bind dependencies using `.In(myScope)`.
+   - opt-in: implement `ContainerLifecycleScope` and return `true`. Custom scopes opted into container lifecycle are owned by the root container (disposed when `root.Dispose()` runs, not by child `CreateScope()` disposal). External instances bound with `Instance` are never disposed by the container. If the scope also implements `DisposableScope` (`Close() error`), `root.Dispose()` closes and invalidates the scope cache before disposing tracked objects so closed scopes cannot serve disposed instances. (`*bender.CacheScope` implements `DisposableScope`.)
+3. Bind dependencies using `.In(myScope)`.
 
 Example:
 
@@ -284,50 +302,16 @@ Example:
 package main
 
 import (
-    "sync"
-
     "github.com/daniloglima/bender"
 )
 
 // TenantScope caches one instance per key in this scope object.
 type TenantScope struct {
-    mu    sync.Mutex
-    cache map[bender.Key]any
+    *bender.CacheScope
 }
 
 func NewTenantScope() *TenantScope {
-    return &TenantScope{cache: make(map[bender.Key]any)}
-}
-
-func (s *TenantScope) String() string { return "tenant" }
-
-func (s *TenantScope) Get(key bender.Key) (any, bool) {
-    s.mu.Lock()
-    defer s.mu.Unlock()
-    v, ok := s.cache[key]
-    return v, ok
-}
-
-func (s *TenantScope) Set(key bender.Key, instance any) {
-    s.mu.Lock()
-    defer s.mu.Unlock()
-    s.cache[key] = instance
-}
-
-// Optional: atomic creation path (recommended for concurrent services).
-func (s *TenantScope) GetOrCreate(key bender.Key, create func() (any, error)) (any, bool, error) {
-    s.mu.Lock()
-    defer s.mu.Unlock()
-
-    if v, ok := s.cache[key]; ok {
-        return v, false, nil
-    }
-    v, err := create()
-    if err != nil {
-        return nil, false, err
-    }
-    s.cache[key] = v
-    return v, true, nil
+    return &TenantScope{CacheScope: bender.NewCacheScope("tenant")}
 }
 
 // Optional: let container Dispose() track instances created in this scope.
@@ -364,6 +348,23 @@ bender.Provide[*Server](b).
     })
 ```
 
+For request-scoped dependencies inside a singleton, use `ScopedProvider[T]` and pass the request scope explicitly:
+
+```go
+type Handler struct {
+    reqCtx bender.ScopedProvider[*RequestContext]
+}
+
+bender.Provide[bender.ScopedProvider[*RequestContext]](b).
+    In(bender.SingletonScope()).
+    Register(func(c *bender.Container) bender.ScopedProvider[*RequestContext] {
+        return bender.ScopedProviderFunc[*RequestContext](c)
+    })
+
+// Inside a request:
+ctx, err := h.reqCtx(reqScope)
+```
+
 ## Lifecycle Management
 
 If an instance implements `Disposable`, Bender tracks it and calls `Dispose()` when the scope/container is disposed.
@@ -378,6 +379,15 @@ func (r *Resource) Dispose() error {
 scope := root.CreateScope()
 defer scope.Dispose()
 ```
+
+Shutdown contract:
+
+- Once `Dispose()` begins, new `Resolve`, `ResolveNamed`, `Invoke`, and `CreateScope` calls fail with `ErrContainerDisposed`.
+- Already-admitted resolutions finish before resources are disposed.
+- `root.Dispose()` drains and disposes child scopes before disposing root-owned resources. Applications should stop accepting new requests before calling `root.Dispose()`.
+- Concurrent `Dispose()` calls wait for the in-progress disposal to finish and share its result.
+- Cleanups run in reverse registration order; an error or panic in one `Dispose()` callback does not skip the rest, and all failures are returned via `errors.Join`.
+- Providers, `Invoke` callbacks, and `Disposable.Dispose()` callbacks must not call `Dispose()` re-entrantly on the same container or scope; synchronous re-entrant calls return `ErrReentrantDispose`. Spawning a new goroutine inside a callback and blocking on its `Dispose()` is not supported and will deadlock.
 
 ## Invoke
 
@@ -418,10 +428,19 @@ Detailed policy (levels, message style, and noise control):
 
 - [LOGGING_POLICY.md](./LOGGING_POLICY.md)
 
+Custom `Logger` implementations passed via `WithLogger` must be safe for concurrent use by multiple goroutines.
+
 ## Error Types
 
 - `MissingBindingError`
 - `CycleError`
+- `CaptiveDependencyError`
+- `ScopeRequiredError` (`ErrScopeRequired`)
+- `ProviderPanicError` (`ErrProviderPanicked`)
+- `ErrContainerDisposed`
+- `ErrForeignScope`
+- `ErrScopeDisposed`
+- `ErrReentrantDispose`
 
 ## Best Practices
 

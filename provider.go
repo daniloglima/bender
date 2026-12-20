@@ -24,13 +24,26 @@ type funcProvider struct {
 	hasError bool
 }
 
-func newFuncProvider(fn any, outType reflect.Type) (Provider, error) {
+func validateFunc(fn any, role string) (reflect.Value, reflect.Type, error) {
 	v := reflect.ValueOf(fn)
-	if v.Kind() != reflect.Func {
-		return nil, fmt.Errorf("provider must be a function, got %T", fn)
+	if !v.IsValid() || v.Kind() != reflect.Func {
+		return reflect.Value{}, nil, fmt.Errorf("%s must be a function, got %T", role, fn)
 	}
-
+	if v.IsNil() {
+		return reflect.Value{}, nil, fmt.Errorf("%s function cannot be nil", role)
+	}
 	t := v.Type()
+	if t.IsVariadic() {
+		return reflect.Value{}, nil, fmt.Errorf("%s function cannot be variadic", role)
+	}
+	return v, t, nil
+}
+
+func newFuncProvider(fn any, outType reflect.Type) (Provider, error) {
+	v, t, err := validateFunc(fn, "provider")
+	if err != nil {
+		return nil, err
+	}
 	if t.NumOut() == 0 || t.NumOut() > 2 {
 		return nil, fmt.Errorf("provider must return (T) or (T, error)")
 	}
@@ -54,7 +67,53 @@ func newFuncProvider(fn any, outType reflect.Type) (Provider, error) {
 
 }
 
+func isNillableKind(k reflect.Kind) bool {
+	switch k {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+		return true
+	default:
+		return false
+	}
+}
+
+func reflectArg(v any, paramType reflect.Type) (reflect.Value, error) {
+	if v == nil {
+		if isNillableKind(paramType.Kind()) {
+			return reflect.Zero(paramType), nil
+		}
+		return reflect.Value{}, fmt.Errorf("bender: resolved nil value for non-nillable type %s", paramType)
+	}
+
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return reflect.Value{}, fmt.Errorf("bender: resolved invalid value for %s", paramType)
+	}
+
+	if rv.Type().AssignableTo(paramType) {
+		return rv, nil
+	}
+
+	if rv.Type().ConvertibleTo(paramType) {
+		return rv.Convert(paramType), nil
+	}
+
+	return reflect.Value{}, fmt.Errorf("bender: resolved %s but cannot pass to param %s", rv.Type(), paramType)
+}
+
+func extractError(v reflect.Value) error {
+	if !v.IsValid() {
+		return nil
+	}
+	if isNillableKind(v.Kind()) && v.IsNil() {
+		return nil
+	}
+	return v.Interface().(error)
+}
+
 func (p *funcProvider) Provide(c *Container, st *resolveState) (any, error) {
+	defer st.enterProvider()()
+	defer c.enterCallback()()
+
 	args := make([]reflect.Value, 0, p.fnType.NumIn())
 	for i := 0; i < p.fnType.NumIn(); i++ {
 		pt := p.fnType.In(i)
@@ -62,31 +121,18 @@ func (p *funcProvider) Provide(c *Container, st *resolveState) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		rv := reflect.ValueOf(v)
-
-		// ensure we can pass it to the function param
-		if !rv.IsValid() {
-			return nil, fmt.Errorf("resolved invalid value for %s", pt)
+		arg, err := reflectArg(v, pt)
+		if err != nil {
+			return nil, err
 		}
-
-		if rv.Type().AssignableTo(pt) {
-			args = append(args, rv)
-			continue
-		}
-
-		if rv.Type().ConvertibleTo(pt) {
-			args = append(args, rv.Convert(pt))
-			continue
-		}
-
-		return nil, fmt.Errorf("resolved %s but cannot pass to param %s", rv.Type(), pt)
+		args = append(args, arg)
 	}
 
 	out := p.fn.Call(args)
 
 	if p.hasError {
-		if !out[1].IsNil() {
-			return nil, out[1].Interface().(error)
+		if err := extractError(out[1]); err != nil {
+			return nil, err
 		}
 	}
 

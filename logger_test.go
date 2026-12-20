@@ -2,6 +2,8 @@ package bender
 
 import (
 	"bytes"
+	"io"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -52,7 +54,7 @@ func TestLoggerFromEnv(t *testing.T) {
 		logger := loggerFromEnv()
 		dl, ok := logger.(*DefaultLogger)
 		require.True(t, ok, "expected DefaultLogger, got %T", logger)
-		assert.Equal(t, LogLevelInfo, dl.level)
+		assert.Equal(t, LogLevelInfo, LogLevel(dl.level.Load()))
 	})
 }
 
@@ -84,4 +86,33 @@ func TestFormatPath(t *testing.T) {
 	formatted := formatPath([]Key{k1, k2})
 	assert.Contains(t, formatted, "int")
 	assert.Contains(t, formatted, "string")
+}
+
+func TestLoggerConcurrentSetLevel(t *testing.T) {
+	logger := NewDefaultLogger(LogLevelDebug)
+	logger.SetOutput(io.Discard)
+
+	const workers = 16
+	const iters = 200
+	var wg sync.WaitGroup
+	wg.Add(workers * 2)
+
+	levels := []LogLevel{LogLevelNone, LogLevelError, LogLevelInfo, LogLevelDebug}
+	for i := 0; i < workers; i++ {
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < iters; j++ {
+				logger.SetLevel(levels[(id+j)%len(levels)])
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < iters; j++ {
+				logger.Debug("d %d", j)
+				logger.Info("i %d", j)
+				logger.Error("e %d", j)
+			}
+		}()
+	}
+	wg.Wait()
 }

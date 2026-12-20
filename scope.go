@@ -27,5 +27,68 @@ type ContainerLifecycleScope interface {
 	TrackInContainer() bool
 }
 
+type DisposableScope interface {
+	Close() error
+}
+
+type stateAwareScope interface {
+	getOrCreateWithState(key Key, st *resolveState, create func() (any, error)) (any, bool, error)
+}
+
 // ScopeKind is a backward-compatible type alias for predefined scopes.
 type ScopeKind = Scope
+
+type CacheScope struct {
+	name  string
+	cache *instanceCache
+	owner *lifecycleManager
+}
+
+func NewCacheScope(name string) *CacheScope {
+	return &CacheScope{
+		name:  name,
+		cache: newInstanceCache(),
+	}
+}
+
+func (s *CacheScope) String() string {
+	return s.name
+}
+
+func (s *CacheScope) Get(key Key) (any, bool) {
+	return s.cache.get(key)
+}
+
+func (s *CacheScope) Set(key Key, instance any) {
+	s.cache.set(key, instance)
+}
+
+func (s *CacheScope) GetOrCreate(key Key, create func() (any, error)) (any, bool, error) {
+	return s.cache.getOrCreate(key, nil, create)
+}
+
+func (s *CacheScope) claimOwner(owner *lifecycleManager) error {
+	s.cache.mu.Lock()
+	defer s.cache.mu.Unlock()
+	if s.cache.closed {
+		return ErrScopeDisposed
+	}
+	if s.owner != nil && s.owner != owner {
+		return ErrForeignScope
+	}
+	s.owner = owner
+	return nil
+}
+
+func (s *CacheScope) getOrCreateWithState(key Key, st *resolveState, create func() (any, error)) (any, bool, error) {
+	return s.cache.getOrCreate(key, st, create)
+}
+
+func (s *CacheScope) Evict(key Key) {
+	s.cache.evict(key)
+}
+
+func (s *CacheScope) Close() error {
+	s.cache.close()
+	return nil
+}
