@@ -21,17 +21,9 @@ type core struct {
 
 	singletons *instanceCache
 	scoped     *instanceCache
+	ops        *operationManager
 
 	lifecycle *lifecycleManager
-}
-
-type resolveState struct {
-	op             operation
-	stack          []Key
-	seen           map[Key]bool
-	providerDepth  int
-	singletonDepth int
-	frame          *frame
 }
 
 func newContainer(cr *core) *Container {
@@ -41,18 +33,7 @@ func newContainer(cr *core) *Container {
 }
 
 func (c *Container) newState() *resolveState {
-	st := &resolveState{seen: make(map[Key]bool)}
-	if l := c.link; l != nil && l.frame.active.Load() {
-		st.op = l.op
-		st.singletonDepth = l.singletonDepth
-		st.stack = append([]Key(nil), l.stack...)
-		for _, k := range st.stack {
-			st.seen[k] = true
-		}
-		return st
-	}
-	st.op = newOperation()
-	return st
+	return c.ops.newState(c.link)
 }
 
 func (c *Container) view(st *resolveState) *Container {
@@ -66,22 +47,6 @@ func (c *Container) view(st *resolveState) *Container {
 	return &Container{
 		core: c.core,
 		link: &opLink{op: st.op, stack: append([]Key(nil), st.stack...), frame: st.frame, singletonDepth: st.singletonDepth},
-	}
-}
-
-func (st *resolveState) enterProvider() func() {
-	if st == nil {
-		return func() {}
-	}
-	prev := st.frame
-	st.frame = nil
-	st.providerDepth++
-	return func() {
-		if st.frame != nil {
-			st.frame.active.Store(false)
-		}
-		st.frame = prev
-		st.providerDepth--
 	}
 }
 
@@ -145,6 +110,7 @@ func NewWithOptions(opts []ContainerOption, mods ...Module) *Container {
 	root := newContainer(&core{
 		singletons:   newInstanceCache(),
 		scoped:       newInstanceCache(),
+		ops:          newOperationManager(),
 		lifecycle:    newLifecycleManager(),
 		logger:       temp.logger,
 		strictScopes: temp.strictScopes,
@@ -275,35 +241,14 @@ func (c *Container) CreateScope() *Container {
 		registry:   c.registry,
 		singletons: c.root.singletons,
 		scoped:     newInstanceCache(),
+		ops:        c.root.ops,
 		lifecycle:  childLM,
 		logger:     c.logger,
 	})
 }
 
 func (c *Container) admitOp() (func(), bool) {
-	if c.link != nil && c.link.frame.active.Load() {
-		return func() {}, true
-	}
-	if c.lifecycle == nil {
-		return nil, false
-	}
-	if c.root != nil && c.root != c.self {
-		if c.root.lifecycle == nil || !c.root.lifecycle.admit() {
-			return nil, false
-		}
-		if !c.lifecycle.admit() {
-			c.root.lifecycle.release()
-			return nil, false
-		}
-		return func() {
-			c.lifecycle.release()
-			c.root.lifecycle.release()
-		}, true
-	}
-	if !c.lifecycle.admit() {
-		return nil, false
-	}
-	return c.lifecycle.release, true
+	return c.ops.admit(c)
 }
 
 // Dispose releases all disposable instances managed by this container.
@@ -315,9 +260,6 @@ func (c *Container) Dispose() error {
 	if c.lifecycle != nil {
 		c.logger.Debug("Container.Dispose: Disposing scoped instances")
 		err := c.lifecycle.dispose()
-		if errorsIsReentrant(err) {
-			return err
-		}
 		if c.scoped != nil {
 			c.scoped.close()
 		}
@@ -329,23 +271,14 @@ func (c *Container) Dispose() error {
 	return nil
 }
 
-func errorsIsReentrant(err error) bool {
-	return err == ErrReentrantDispose
-}
-
-func (c *Container) enterCallback() func() {
-	if c == nil {
-		return func() {}
+func (c *Container) RequestDispose() {
+	target := c.self
+	if target == nil {
+		target = c
 	}
-	leaveSelf := c.lifecycle.enterCallback()
-	if c.root != nil && c.root != c.self && c.root.lifecycle != nil {
-		leaveRoot := c.root.lifecycle.enterCallback()
-		return func() {
-			leaveRoot()
-			leaveSelf()
-		}
-	}
-	return leaveSelf
+	go func() {
+		_ = target.Dispose()
+	}()
 }
 
 // NewTransientScope returns a child container.
@@ -586,7 +519,6 @@ func (c *Container) Invoke(fn any) error {
 
 	st := c.newState()
 	defer st.enterProvider()()
-	defer c.enterCallback()()
 
 	args := make([]reflect.Value, 0, rt.NumIn())
 	for i := 0; i < rt.NumIn(); i++ {

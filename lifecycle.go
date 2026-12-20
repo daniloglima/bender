@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"runtime"
 	"sort"
 	"sync"
 )
@@ -42,7 +41,6 @@ type lifecycleManager struct {
 	disposedResources bool
 	disposeDone       chan struct{}
 	disposeErr        error
-	ownerGoids        map[uint64]int
 }
 
 func newLifecycleManager() *lifecycleManager {
@@ -51,7 +49,6 @@ func newLifecycleManager() *lifecycleManager {
 		seen:        make(map[any]struct{}),
 		seenScopes:  make(map[any]struct{}),
 		children:    make(map[*lifecycleManager]uint64),
-		ownerGoids:  make(map[uint64]int),
 	}
 	lm.cond = sync.NewCond(&lm.mu)
 	return lm
@@ -138,46 +135,6 @@ func (lm *lifecycleManager) track(instance any) {
 	}
 }
 
-func currentGoroutineID() uint64 {
-	var buf [64]byte
-	n := runtime.Stack(buf[:], false)
-	const prefix = "goroutine "
-	if n <= len(prefix) {
-		return 0
-	}
-	var id uint64
-	for i := len(prefix); i < n; i++ {
-		b := buf[i]
-		if b < '0' || b > '9' {
-			break
-		}
-		id = id*10 + uint64(b-'0')
-	}
-	return id
-}
-
-func (lm *lifecycleManager) enterCallback() func() {
-	if lm == nil {
-		return func() {}
-	}
-	goid := currentGoroutineID()
-	lm.mu.Lock()
-	if lm.ownerGoids == nil {
-		lm.ownerGoids = make(map[uint64]int)
-	}
-	lm.ownerGoids[goid]++
-	lm.mu.Unlock()
-	return func() {
-		lm.mu.Lock()
-		if lm.ownerGoids[goid] <= 1 {
-			delete(lm.ownerGoids, goid)
-		} else {
-			lm.ownerGoids[goid]--
-		}
-		lm.mu.Unlock()
-	}
-}
-
 func (lm *lifecycleManager) dispose() error {
 	lm.mu.Lock()
 	if lm.state == lifecycleDisposed {
@@ -185,24 +142,12 @@ func (lm *lifecycleManager) dispose() error {
 		lm.mu.Unlock()
 		return err
 	}
-	if lm.activeOps > 0 || lm.state == lifecycleDisposing {
-		goid := currentGoroutineID()
-		if lm.ownerGoids[goid] > 0 {
-			lm.mu.Unlock()
-			return ErrReentrantDispose
-		}
-	}
 	if lm.state == lifecycleDisposing {
 		done := lm.disposeDone
 		lm.mu.Unlock()
 		<-done
 		return lm.disposeErr
 	}
-	goid := currentGoroutineID()
-	if lm.ownerGoids == nil {
-		lm.ownerGoids = make(map[uint64]int)
-	}
-	lm.ownerGoids[goid]++
 	lm.state = lifecycleDisposing
 	lm.disposeDone = make(chan struct{})
 	for lm.activeOps > 0 {
@@ -224,16 +169,6 @@ func (lm *lifecycleManager) dispose() error {
 	sort.Slice(children, func(i, j int) bool {
 		return children[i].seq < children[j].seq
 	})
-
-	defer func() {
-		lm.mu.Lock()
-		if lm.ownerGoids[goid] <= 1 {
-			delete(lm.ownerGoids, goid)
-		} else {
-			lm.ownerGoids[goid]--
-		}
-		lm.mu.Unlock()
-	}()
 
 	var errs []error
 	for i := len(children) - 1; i >= 0; i-- {

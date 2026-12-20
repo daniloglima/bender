@@ -112,7 +112,6 @@ func extractError(v reflect.Value) error {
 
 func (p *funcProvider) Provide(c *Container, st *resolveState) (any, error) {
 	defer st.enterProvider()()
-	defer c.enterCallback()()
 
 	args := make([]reflect.Value, 0, p.fnType.NumIn())
 	for i := 0; i < p.fnType.NumIn(); i++ {
