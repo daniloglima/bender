@@ -57,6 +57,10 @@ func (ic *instanceCache) close() {
 }
 
 func (ic *instanceCache) getOrCreate(k Key, st *resolveState, create func() (any, error)) (any, bool, error) {
+	return ic.getOrCreateWithRollback(k, st, create, nil)
+}
+
+func (ic *instanceCache) getOrCreateWithRollback(k Key, st *resolveState, create func() (any, error), rollback func(any)) (any, bool, error) {
 	var wg *waitGraph
 	var op operation
 	if st != nil {
@@ -94,8 +98,11 @@ func (ic *instanceCache) getOrCreate(k Key, st *resolveState, create func() (any
 	}()
 	v, err := create()
 	finished = true
-	v, err = ic.finish(call, v, err)
-	return v, err == nil, err
+	pubVal, pubErr := ic.finish(call, v, err)
+	if pubErr != nil && err == nil && v != nil && rollback != nil {
+		rollback(v)
+	}
+	return pubVal, pubErr == nil, pubErr
 }
 
 func (ic *instanceCache) finish(call *initCall, v any, err error) (any, error) {

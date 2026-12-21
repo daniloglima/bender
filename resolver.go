@@ -126,6 +126,13 @@ func (r *resolver) callFuncProvider(c *Container, plan *ResolutionPlan, st *reso
 	out := fp.fn.Call(args)
 	if fp.hasError {
 		if err := extractError(out[1]); err != nil {
+			if plan.Binding.ownership == ContainerOwned && out[0].IsValid() {
+				if !isNillableKind(out[0].Kind()) || !out[0].IsNil() {
+					if d, ok := out[0].Interface().(Disposable); ok {
+						_ = safeDispose(d)
+					}
+				}
+			}
 			return nil, err
 		}
 	}

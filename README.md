@@ -280,9 +280,9 @@ ctx2, _ := bender.Resolve[*RequestContext](scope)
 
 You can implement custom scopes through `Scope`.
 
-For concurrent-safe, single-creation semantics under load, implement `AtomicScope` (or embed `*bender.CacheScope`).
+For concurrent-safe, single-creation semantics under load, implement `AtomicScope` (or embed `*bender.CacheScope`), or prefer `ScopePolicy` with `PolicyScope(...)` for runtime-isolated partitioned caches.
 `AtomicScope.GetOrCreate` **must not** hold a lock while executing `create()`, because `create()` may resolve nested dependencies in the same scope.
-`*bender.CacheScope` participates in the container wait-for graph so concurrent cycles across custom scopes and singletons are detected; external `AtomicScope` implementations do not propagate resolution identity and do not guarantee cycle detection across opaque code.
+`*bender.CacheScope` and `PolicyScope` participate in the container wait-for graph so concurrent cycles across custom scopes and singletons are detected; external `Scope` / `AtomicScope` implementations are legacy contracts that do not propagate resolution identity or guarantee cross-runtime isolation.
 
 By default, custom scope instances are not tracked by container lifecycle disposal.
 If you want container-managed disposal for custom scope instances, implement

@@ -35,6 +35,10 @@ type stateAwareScope interface {
 	getOrCreateWithState(key Key, st *resolveState, create func() (any, error)) (any, bool, error)
 }
 
+type rollbackAwareScope interface {
+	getOrCreateWithRollback(key Key, st *resolveState, create func() (any, error), rollback func(any)) (any, bool, error)
+}
+
 // ScopeKind is a backward-compatible type alias for predefined scopes.
 type ScopeKind = Scope
 
@@ -82,6 +86,10 @@ func (s *CacheScope) claimOwner(owner *lifecycleManager) error {
 
 func (s *CacheScope) getOrCreateWithState(key Key, st *resolveState, create func() (any, error)) (any, bool, error) {
 	return s.cache.getOrCreate(key, st, create)
+}
+
+func (s *CacheScope) getOrCreateWithRollback(key Key, st *resolveState, create func() (any, error), rollback func(any)) (any, bool, error) {
+	return s.cache.getOrCreateWithRollback(key, st, create, rollback)
 }
 
 func (s *CacheScope) Evict(key Key) {
