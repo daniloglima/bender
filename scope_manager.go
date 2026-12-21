@@ -148,14 +148,23 @@ func (sm *scopeManager) getOrCreateRequest(b Binding, ctx *ScopeContext, st *res
 	return v, nil
 }
 
-func (sm *scopeManager) getOrCreatePolicy(b Binding, adapter *policyScopeAdapter, ctx *ScopeContext, st *resolveState, create func() (any, error)) (any, error) {
+func (sm *scopeManager) getOrCreatePolicy(b Binding, adapter *policyScopeAdapter, ctx *ScopeContext, st *resolveState, create func(*ScopeContext) (any, error)) (any, error) {
 	part, err := adapter.policy.Partition(ctx, b.Metadata())
 	if err != nil {
 		return nil, err
 	}
 	desc := b.descriptor
+	if desc.Partitioned && st != nil {
+		for _, cf := range st.captures {
+			if cf.hasPart && cf.desc.Partitioned && cf.desc.IsolationDomain == desc.IsolationDomain && cf.partition != part {
+				return nil, CaptiveDependencyError{Key: b.key, Path: append([]Key{}, st.stack...)}
+			}
+		}
+	}
 	if desc.Kind == LifetimeTransient {
-		return sm.createTransient(b, ctx, create)
+		return sm.createTransient(b, ctx, func() (any, error) {
+			return create(ctx)
+		})
 	}
 	ownerCtx := sm.root
 	if desc.Kind == LifetimeRequest {
@@ -174,7 +183,10 @@ func (sm *scopeManager) getOrCreatePolicy(b Binding, adapter *policyScopeAdapter
 		disposeOwnedValue(b.ownership, val)
 	}
 	v, _, err := ic.getOrCreateWithRollback(b.key, st, func() (any, error) {
-		val, err := create()
+		if st != nil {
+			defer st.pushCapture(desc, part, true)()
+		}
+		val, err := create(ownerCtx)
 		if err != nil {
 			return nil, err
 		}
@@ -197,7 +209,9 @@ func disposeOwnedValue(ownership Ownership, v any) {
 
 func (sm *scopeManager) getOrCreateCustom(b Binding, ctx *ScopeContext, st *resolveState, create func() (any, error)) (any, error) {
 	if adapter, ok := b.scope.(*policyScopeAdapter); ok {
-		return sm.getOrCreatePolicy(b, adapter, ctx, st, create)
+		return sm.getOrCreatePolicy(b, adapter, ctx, st, func(_ *ScopeContext) (any, error) {
+			return create()
+		})
 	}
 	if atomicScope, ok := b.scope.(AtomicScope); ok {
 		return sm.getOrCreateAtomicCustom(b, st, atomicScope, create)

@@ -1,9 +1,11 @@
 package bender
 
 type validateKey struct {
-	key      Key
-	inApp    bool
-	inCustom bool
+	key         Key
+	hasConsumer bool
+	kind        Lifetime
+	domain      string
+	partitioned bool
 }
 
 func (c *Container) Validate() error {

@@ -35,6 +35,6 @@ func (rt *Runtime) view(c *Container, st *resolveState) *Container {
 	return &Container{
 		runtime: rt,
 		scope:   rt.scopes.root,
-		link:    &opLink{op: st.op, stack: append([]Key(nil), st.stack...), frame: st.frame, singletonDepth: st.singletonDepth, customDepth: st.customDepth},
+		link:    &opLink{op: st.op, stack: append([]Key(nil), st.stack...), frame: st.frame, singletonDepth: st.singletonDepth, customDepth: st.customDepth, captures: append([]captureFrame(nil), st.captures...)},
 	}
 }

@@ -74,7 +74,7 @@ func validateRegistry(reg *Registry) error {
 		seen:   make(map[string]bool),
 	}
 	for _, bd := range reg.All() {
-		v.visit(bd.key, nil, false, false)
+		v.visit(bd.key, nil, nil)
 	}
 	return errors.Join(v.errs...)
 }
@@ -95,7 +95,7 @@ func (v *graphValidator) report(err error) {
 	v.errs = append(v.errs, err)
 }
 
-func (v *graphValidator) visit(k Key, parent []Key, inApp bool, inCustom bool) {
+func (v *graphValidator) visit(k Key, parent []Key, consumer *LifetimeDescriptor) {
 	if k == containerKey {
 		return
 	}
@@ -112,25 +112,36 @@ func (v *graphValidator) visit(k Key, parent []Key, inApp bool, inCustom bool) {
 		return
 	}
 
-	if b.lifetime == LifetimeRequest && (inApp || inCustom) {
+	if consumer != nil && !canCapture(*consumer, b.descriptor) {
 		v.report(CaptiveDependencyError{Key: k, Path: path})
 		return
 	}
-	if b.lifetime == LifetimeApplication {
-		inApp = true
-	}
-	if b.lifetime == LifetimeCustom {
-		inCustom = true
+
+	nextConsumer := consumer
+	if b.lifetime != LifetimeTransient {
+		desc := b.descriptor
+		nextConsumer = &desc
 	}
 
-	vk := validateKey{key: k, inApp: inApp, inCustom: inCustom}
+	var vk validateKey
+	if nextConsumer != nil {
+		vk = validateKey{
+			key:         k,
+			hasConsumer: true,
+			kind:        nextConsumer.Kind,
+			domain:      nextConsumer.IsolationDomain,
+			partitioned: nextConsumer.Partitioned,
+		}
+	} else {
+		vk = validateKey{key: k}
+	}
 	if v.done[vk] {
 		return
 	}
 
 	v.onPath[k] = true
 	for _, dep := range b.dependencies {
-		v.visit(dep, path, inApp, inCustom)
+		v.visit(dep, path, nextConsumer)
 	}
 	v.onPath[k] = false
 	v.done[vk] = true

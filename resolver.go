@@ -53,22 +53,34 @@ func (r *resolver) resolvePlan(c *Container, plan *ResolutionPlan, st *resolveSt
 	b := plan.Binding
 	r.rt.logger.Debug("Container.resolve: Resolving dependency %s [scope=%s, depth=%d]", formatKey(k), b.scope, len(st.stack))
 
-	if b.lifetime == LifetimeRequest {
-		if st.singletonDepth > 0 || st.customDepth > 0 {
+	for _, cf := range st.captures {
+		if !canCapture(cf.desc, b.descriptor) {
 			path := append([]Key{}, st.stack...)
-			r.rt.logger.Error("Container.resolve: Long-lived binding cannot capture request-scoped %s, path: %s", formatKey(k), formatPath(path))
+			r.rt.logger.Error("Container.resolve: Captive dependency %s, path: %s", formatKey(k), formatPath(path))
 			return nil, CaptiveDependencyError{Key: k, Path: path}
 		}
+	}
+
+	if b.lifetime == LifetimeRequest {
 		if c.scope.IsRoot() && r.rt.strictScopes {
 			return nil, ScopeRequiredError{Key: k, Path: append([]Key{}, st.stack...)}
 		}
 	}
 
+	if adapter, ok := b.scope.(*policyScopeAdapter); ok {
+		return r.rt.scopes.getOrCreatePolicy(b, adapter, c.scope, st, func(ownerCtx *ScopeContext) (any, error) {
+			execContainer := c
+			if ownerCtx == r.rt.scopes.root {
+				execContainer = c.runtime.root
+			}
+			return r.executePlan(execContainer, plan, st)
+		})
+	}
+
 	switch b.lifetime {
 	case LifetimeApplication:
 		return r.rt.scopes.getOrCreateSingleton(b, st, func() (any, error) {
-			st.singletonDepth++
-			defer func() { st.singletonDepth-- }()
+			defer st.pushCapture(b.descriptor, "", false)()
 			return r.executePlan(c.runtime.root, plan, st)
 		})
 	case LifetimeTransient:
@@ -77,12 +89,12 @@ func (r *resolver) resolvePlan(c *Container, plan *ResolutionPlan, st *resolveSt
 		})
 	case LifetimeRequest:
 		return r.rt.scopes.getOrCreateRequest(b, c.scope, st, func() (any, error) {
+			defer st.pushCapture(b.descriptor, "", false)()
 			return r.executePlan(c, plan, st)
 		})
 	default:
 		return r.rt.scopes.getOrCreateCustom(b, c.scope, st, func() (any, error) {
-			st.customDepth++
-			defer func() { st.customDepth-- }()
+			defer st.pushCapture(b.descriptor, "", false)()
 			return r.executePlan(c.runtime.root, plan, st)
 		})
 	}

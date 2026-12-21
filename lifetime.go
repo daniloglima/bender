@@ -25,8 +25,10 @@ func (l Lifetime) String() string {
 }
 
 type LifetimeDescriptor struct {
-	Kind Lifetime
-	Name string
+	Kind            Lifetime
+	Name            string
+	IsolationDomain string
+	Partitioned     bool
 }
 
 func lifetimeOfScope(scope Scope) Lifetime {
@@ -46,12 +48,77 @@ func lifetimeOfScope(scope Scope) Lifetime {
 }
 
 func descriptorOfScope(scope Scope) LifetimeDescriptor {
-	name := ""
-	if scope != nil {
-		name = scope.String()
+	if adapter, ok := scope.(*policyScopeAdapter); ok {
+		desc := adapter.policy.Lifetime()
+		if desc.Name == "" {
+			desc.Name = adapter.policy.Name()
+		}
+		if desc.IsolationDomain == "" {
+			if desc.Partitioned || desc.Kind == LifetimeRequest || desc.Kind == LifetimeCustom {
+				desc.IsolationDomain = adapter.policy.Name()
+			} else {
+				desc.IsolationDomain = desc.Kind.String()
+			}
+		}
+		return desc
 	}
-	return LifetimeDescriptor{
-		Kind: lifetimeOfScope(scope),
-		Name: name,
+	switch {
+	case isBuiltinTransient(scope):
+		return LifetimeDescriptor{
+			Kind:            LifetimeTransient,
+			Name:            "transient",
+			IsolationDomain: "transient",
+		}
+	case isBuiltinRequest(scope):
+		return LifetimeDescriptor{
+			Kind:            LifetimeRequest,
+			Name:            "request",
+			IsolationDomain: "request",
+			Partitioned:     true,
+		}
+	case isBuiltinSingleton(scope):
+		return LifetimeDescriptor{
+			Kind:            LifetimeApplication,
+			Name:            "singleton",
+			IsolationDomain: "application",
+		}
+	default:
+		name := ""
+		if scope != nil {
+			name = scope.String()
+		}
+		return LifetimeDescriptor{
+			Kind:            LifetimeCustom,
+			Name:            name,
+			IsolationDomain: name,
+		}
 	}
+}
+
+func canCapture(consumer, dep LifetimeDescriptor) bool {
+	if dep.Kind == LifetimeTransient || consumer.Kind == LifetimeTransient {
+		return true
+	}
+	if dep.Kind == LifetimeApplication && !dep.Partitioned {
+		return true
+	}
+	if dep.Kind == LifetimeRequest {
+		if consumer.Kind != LifetimeRequest {
+			return false
+		}
+		if consumer.Partitioned && dep.Partitioned && consumer.IsolationDomain != dep.IsolationDomain {
+			return false
+		}
+		return true
+	}
+	if consumer.Kind == LifetimeRequest {
+		return true
+	}
+	if dep.Partitioned {
+		if !consumer.Partitioned {
+			return false
+		}
+		return consumer.IsolationDomain == dep.IsolationDomain
+	}
+	return true
 }

@@ -73,12 +73,19 @@ func (f *frame) expire() {
 	f.release()
 }
 
+type captureFrame struct {
+	desc      LifetimeDescriptor
+	partition string
+	hasPart   bool
+}
+
 type opLink struct {
 	op             operation
 	stack          []Key
 	frame          *frame
 	singletonDepth int
 	customDepth    int
+	captures       []captureFrame
 }
 
 type resolveState struct {
@@ -88,9 +95,21 @@ type resolveState struct {
 	providerDepth  int
 	singletonDepth int
 	customDepth    int
+	captures       []captureFrame
 	frame          *frame
 	rootFrame      *frame
 	waits          *waitGraph
+}
+
+func (st *resolveState) pushCapture(desc LifetimeDescriptor, partition string, hasPart bool) func() {
+	st.captures = append(st.captures, captureFrame{
+		desc:      desc,
+		partition: partition,
+		hasPart:   hasPart,
+	})
+	return func() {
+		st.captures = st.captures[:len(st.captures)-1]
+	}
 }
 
 func (st *resolveState) enterProvider() func() {
@@ -126,10 +145,11 @@ func (om *operationManager) newOperation() operation {
 func (om *operationManager) begin(c *Container) (func(), *resolveState, bool) {
 	if c.link != nil && c.link.frame != nil {
 		if rel, ok := c.link.frame.acquire(); ok {
-			st := &resolveState{
+				st := &resolveState{
 				op:             c.link.op,
 				singletonDepth: c.link.singletonDepth,
 				customDepth:    c.link.customDepth,
+				captures:       append([]captureFrame(nil), c.link.captures...),
 				stack:          append([]Key(nil), c.link.stack...),
 				seen:           make(map[Key]bool, len(c.link.stack)),
 				rootFrame:      c.link.frame,
