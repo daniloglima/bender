@@ -116,7 +116,7 @@ func (p *funcProvider) Provide(c *Container, st *resolveState) (any, error) {
 	args := make([]reflect.Value, 0, p.fnType.NumIn())
 	for i := 0; i < p.fnType.NumIn(); i++ {
 		pt := p.fnType.In(i)
-		v, err := c.resolve(keyOfType(pt, ""), st)
+		v, err := c.runtime.resolver.resolveKey(c, keyOfType(pt, ""), st)
 		if err != nil {
 			return nil, err
 		}

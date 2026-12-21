@@ -41,7 +41,7 @@ func TestWaitGraphIsolatedPerRuntime(t *testing.T) {
 	b, err := Resolve[*fastB](c2)
 	require.NoError(t, err)
 	assert.NotNil(t, b)
-	assert.NotSame(t, c1.ops.waits, c2.ops.waits)
+	assert.NotSame(t, c1.runtime.ops.waits, c2.runtime.ops.waits)
 
 	close(release)
 	wg.Wait()

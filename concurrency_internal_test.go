@@ -12,10 +12,10 @@ import (
 )
 
 func blockedWaiters(c *Container) int {
-	c.ops.waits.mu.Lock()
-	defer c.ops.waits.mu.Unlock()
+	c.runtime.ops.waits.mu.Lock()
+	defer c.runtime.ops.waits.mu.Unlock()
 	n := 0
-	for _, e := range c.ops.waits.edges {
+	for _, e := range c.runtime.ops.waits.edges {
 		n += len(e)
 	}
 	return n

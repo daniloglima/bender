@@ -34,7 +34,7 @@ func ScopedProviderFunc[T any](owner *Container) ScopedProvider[T] {
 		if scope == nil {
 			return zero, ErrScopeRequired
 		}
-		if owner != nil && scope.root != owner.root {
+		if owner != nil && scope.runtime != owner.runtime {
 			return zero, ErrForeignScope
 		}
 		return Resolve[T](scope)
@@ -47,7 +47,7 @@ func ScopedNamedProviderFunc[T any](owner *Container) ScopedNamedProvider[T] {
 		if scope == nil {
 			return zero, ErrScopeRequired
 		}
-		if owner != nil && scope.root != owner.root {
+		if owner != nil && scope.runtime != owner.runtime {
 			return zero, ErrForeignScope
 		}
 		return ResolveNamed[T](scope, name)
