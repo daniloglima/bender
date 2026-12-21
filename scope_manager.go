@@ -48,16 +48,21 @@ func (sm *scopeManager) closeLegacyCaches() {
 
 func (sm *scopeManager) createChild(parent *ScopeContext) *ScopeContext {
 	childLM := newLifecycleManager()
+	sc := newChildScopeContext(sm.nextID.Add(1), parent, childLM)
 	rel, ok := admitChain(parent)
-	if ok {
-		if !parent.lifecycle.addChild(childLM) {
-			childLM = newDisposedLifecycleManager()
-		}
-		rel()
-	} else {
-		childLM = newDisposedLifecycleManager()
+	if !ok {
+		sc.closeCaches()
+		sc.lifecycle = newDisposedLifecycleManager()
+		return sc
 	}
-	return newChildScopeContext(sm.nextID.Add(1), parent, childLM)
+	if !parent.lifecycle.addChild(childLM) {
+		rel()
+		sc.closeCaches()
+		sc.lifecycle = newDisposedLifecycleManager()
+		return sc
+	}
+	rel()
+	return sc
 }
 
 func (sm *scopeManager) dispose(ctx *ScopeContext) error {

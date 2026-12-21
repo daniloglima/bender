@@ -117,11 +117,18 @@ func (st *resolveState) enterProvider() func() {
 		return func() {}
 	}
 	prev := st.frame
-	if st.providerDepth == 0 {
-		st.frame = st.rootFrame
+	var childFrame *frame
+	if st.rootFrame != nil {
+		if rel, ok := st.rootFrame.acquire(); ok {
+			childFrame = newFrame(rel)
+		}
 	}
+	st.frame = childFrame
 	st.providerDepth++
 	return func() {
+		if childFrame != nil {
+			childFrame.expire()
+		}
 		st.frame = prev
 		st.providerDepth--
 	}
