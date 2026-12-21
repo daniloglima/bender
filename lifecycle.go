@@ -113,13 +113,18 @@ func (lm *lifecycleManager) removeChild(child *lifecycleManager) {
 	lm.mu.Unlock()
 }
 
+func isComparableValue(v any) bool {
+	rv := reflect.ValueOf(v)
+	return rv.IsValid() && rv.Comparable()
+}
+
 func (lm *lifecycleManager) trackScope(ds DisposableScope) {
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
 	if lm.disposedResources {
 		return
 	}
-	if rt := reflect.TypeOf(ds); rt != nil && rt.Comparable() {
+	if isComparableValue(ds) {
 		if _, exists := lm.seenScopes[ds]; exists {
 			return
 		}
@@ -135,7 +140,7 @@ func (lm *lifecycleManager) track(instance any) bool {
 		if lm.disposedResources {
 			return false
 		}
-		if rt := reflect.TypeOf(d); rt != nil && rt.Comparable() {
+		if isComparableValue(d) {
 			if _, exists := lm.seen[d]; exists {
 				return true
 			}

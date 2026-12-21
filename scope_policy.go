@@ -24,6 +24,7 @@ var nextPolicyID atomic.Uint64
 
 type policyScopeAdapter struct {
 	id     uint64
+	name   string
 	policy ScopePolicy
 }
 
@@ -33,6 +34,7 @@ func PolicyScope(policy ScopePolicy) Scope {
 	}
 	return &policyScopeAdapter{
 		id:     nextPolicyID.Add(1),
+		name:   policy.Name(),
 		policy: policy,
 	}
 }
@@ -44,5 +46,5 @@ func (s *policyScopeAdapter) Get(_ Key) (any, bool) {
 func (s *policyScopeAdapter) Set(_ Key, _ any) {}
 
 func (s *policyScopeAdapter) String() string {
-	return s.policy.Name()
+	return s.name
 }

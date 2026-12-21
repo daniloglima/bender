@@ -282,7 +282,7 @@ You can implement custom scopes through `Scope`.
 
 For concurrent-safe, single-creation semantics under load, implement `AtomicScope` (or embed `*bender.CacheScope`), or prefer `ScopePolicy` with `PolicyScope(...)` for runtime-isolated partitioned caches.
 `AtomicScope.GetOrCreate` **must not** hold a lock while executing `create()`, because `create()` may resolve nested dependencies in the same scope.
-`*bender.CacheScope` and `PolicyScope` participate in the container wait-for graph so concurrent cycles across custom scopes and singletons are detected; `*bender.CacheScope` is bound to a single root runtime (`ErrForeignScope` if shared across roots). External `Scope` / `AtomicScope` implementations are legacy contracts that do not propagate resolution identity or guarantee cross-runtime isolation; non-comparable `Scope` values are coordinated per-binding only.
+`*bender.CacheScope` and `PolicyScope` participate in the container wait-for graph so concurrent cycles across custom scopes and singletons are detected; `*bender.CacheScope` is bound to a single root runtime (`ErrForeignScope` if shared across roots). `ScopePolicy.Partition` must be safe for concurrent calls; partitions with `LifetimeApplication` or `LifetimeCustom` are retained until `root.Dispose()`, so bound partition cardinality in production or use `LifetimeRequest` for per-request state. External `Scope` / `AtomicScope` implementations are legacy contracts that do not propagate resolution identity or guarantee cross-runtime isolation; non-comparable `Scope` values are coordinated per-binding only.
 
 By default, custom scope instances are not tracked by container lifecycle disposal.
 If you want container-managed disposal for custom scope instances, implement

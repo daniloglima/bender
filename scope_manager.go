@@ -184,7 +184,7 @@ func (sm *scopeManager) getOrCreatePolicy(b Binding, adapter *policyScopeAdapter
 	}
 	fullPartition := policyPartition{
 		policyID:  adapter.id,
-		name:      adapter.policy.Name(),
+		name:      b.descriptor.Name,
 		partition: part,
 	}
 	ic, ok := ownerCtx.policyCache(fullPartition)
