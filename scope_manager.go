@@ -30,16 +30,13 @@ func newScopeManager(logger Logger) *scopeManager {
 
 func (sm *scopeManager) createChild(parent *ScopeContext) *ScopeContext {
 	childLM := newLifecycleManager()
-	admitted := false
-	if parent.parent != nil {
-		if sm.root.lifecycle != nil && sm.root.lifecycle.admit() {
-			admitted = parent.lifecycle != nil && parent.lifecycle.addChild(childLM)
-			sm.root.lifecycle.release()
+	rel, ok := admitChain(parent)
+	if ok {
+		if !parent.lifecycle.addChild(childLM) {
+			childLM = newDisposedLifecycleManager()
 		}
-	} else if parent.lifecycle != nil {
-		admitted = parent.lifecycle.addChild(childLM)
-	}
-	if !admitted {
+		rel()
+	} else {
 		childLM = newDisposedLifecycleManager()
 	}
 	return newChildScopeContext(sm.nextID.Add(1), parent, childLM)
@@ -51,6 +48,27 @@ func (sm *scopeManager) dispose(ctx *ScopeContext) error {
 	}
 	sm.logger.Debug("Container.Dispose: Disposing scoped instances")
 	return ctx.lifecycle.dispose()
+}
+
+func (sm *scopeManager) requestDispose(ctx *ScopeContext) <-chan struct{} {
+	if ctx == nil || ctx.lifecycle == nil {
+		return closedDoneChan
+	}
+	return ctx.lifecycle.requestDispose()
+}
+
+func (sm *scopeManager) disposeDone(ctx *ScopeContext) <-chan struct{} {
+	if ctx == nil || ctx.lifecycle == nil {
+		return closedDoneChan
+	}
+	return ctx.lifecycle.done()
+}
+
+func (sm *scopeManager) disposeErr(ctx *ScopeContext) error {
+	if ctx == nil || ctx.lifecycle == nil {
+		return nil
+	}
+	return ctx.lifecycle.err()
 }
 
 func (sm *scopeManager) getOrCreateSingleton(b Binding, st *resolveState, create func() (any, error)) (any, error) {

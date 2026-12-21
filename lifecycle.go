@@ -26,6 +26,12 @@ const (
 	lifecycleDisposed
 )
 
+var closedDoneChan = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
 // lifecycleManager manages disposable instances.
 type lifecycleManager struct {
 	mu                sync.Mutex
@@ -50,6 +56,7 @@ func newLifecycleManager() *lifecycleManager {
 		seen:        make(map[any]struct{}),
 		seenScopes:  make(map[any]struct{}),
 		children:    make(map[*lifecycleManager]uint64),
+		disposeDone: make(chan struct{}),
 	}
 	lm.cond = sync.NewCond(&lm.mu)
 	return lm
@@ -59,6 +66,7 @@ func newDisposedLifecycleManager() *lifecycleManager {
 	lm := newLifecycleManager()
 	lm.state = lifecycleDisposed
 	lm.disposedResources = true
+	lm.disposeDone = closedDoneChan
 	return lm
 }
 
@@ -119,6 +127,7 @@ func (lm *lifecycleManager) trackScope(ds DisposableScope) {
 	}
 	lm.disposables = append(lm.disposables, DisposableFunc(ds.Close))
 }
+
 func (lm *lifecycleManager) track(instance any) {
 	if d, ok := instance.(Disposable); ok {
 		lm.mu.Lock()
@@ -145,21 +154,55 @@ func (lm *lifecycleManager) setOnClose(fn func()) {
 	lm.mu.Unlock()
 }
 
-func (lm *lifecycleManager) dispose() error {
-	lm.mu.Lock()
-	if lm.state == lifecycleDisposed {
-		err := lm.disposeErr
-		lm.mu.Unlock()
-		return err
+func (lm *lifecycleManager) done() <-chan struct{} {
+	if lm == nil {
+		return closedDoneChan
 	}
-	if lm.state == lifecycleDisposing {
-		done := lm.disposeDone
+	lm.mu.Lock()
+	ch := lm.disposeDone
+	lm.mu.Unlock()
+	if ch == nil {
+		return closedDoneChan
+	}
+	return ch
+}
+
+func (lm *lifecycleManager) err() error {
+	if lm == nil {
+		return nil
+	}
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	return lm.disposeErr
+}
+
+func (lm *lifecycleManager) requestDispose() <-chan struct{} {
+	if lm == nil {
+		return closedDoneChan
+	}
+	lm.mu.Lock()
+	done := lm.disposeDone
+	if lm.state != lifecycleActive {
 		lm.mu.Unlock()
-		<-done
-		return lm.disposeErr
+		return done
 	}
 	lm.state = lifecycleDisposing
-	lm.disposeDone = make(chan struct{})
+	lm.mu.Unlock()
+	go lm.runDispose()
+	return done
+}
+
+func (lm *lifecycleManager) dispose() error {
+	if lm == nil {
+		return nil
+	}
+	done := lm.requestDispose()
+	<-done
+	return lm.err()
+}
+
+func (lm *lifecycleManager) runDispose() {
+	lm.mu.Lock()
 	for lm.activeOps > 0 {
 		lm.cond.Wait()
 	}
@@ -219,8 +262,6 @@ func (lm *lifecycleManager) dispose() error {
 	if parent != nil {
 		parent.removeChild(lm)
 	}
-
-	return err
 }
 
 func safeDispose(d Disposable) (err error) {

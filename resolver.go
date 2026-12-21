@@ -141,7 +141,7 @@ func (r *resolver) callFuncProvider(c *Container, plan *ResolutionPlan, st *reso
 }
 
 func (r *resolver) invoke(c *Container, fn any) error {
-	release, ok := r.rt.ops.admit(c)
+	release, st, ok := r.rt.ops.begin(c)
 	if !ok {
 		return ErrContainerDisposed
 	}
@@ -156,7 +156,6 @@ func (r *resolver) invoke(c *Container, fn any) error {
 		return fmt.Errorf("bender: invoke function must return nothing or only error")
 	}
 
-	st := r.rt.ops.newState(c.link)
 	defer st.enterProvider()()
 
 	args := make([]reflect.Value, 0, rt.NumIn())

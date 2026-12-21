@@ -32,10 +32,6 @@ func (rt *Runtime) view(c *Container, st *resolveState) *Container {
 	if st.providerDepth == 0 {
 		return rt.root
 	}
-	if st.frame == nil {
-		st.frame = &frame{}
-		st.frame.active.Store(true)
-	}
 	return &Container{
 		runtime: rt,
 		scope:   rt.scopes.root,

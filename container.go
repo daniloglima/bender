@@ -107,13 +107,12 @@ func ResolveNamed[T any](c *Container, name string) (T, error) {
 func resolveTyped[T any](c *Container, name string, opName string) (T, error) {
 	var zero T
 
-	release, ok := c.runtime.ops.admit(c)
+	release, st, ok := c.runtime.ops.begin(c)
 	if !ok {
 		return zero, ErrContainerDisposed
 	}
 	defer release()
 
-	st := c.runtime.ops.newState(c.link)
 	k := keyOfType(typeOf[T](), name)
 
 	c.runtime.logger.Debug("%s: Requesting instance for %s", opName, formatKey(k))
@@ -162,7 +161,7 @@ func (c *Container) CreateScope() *Container {
 // Dispose releases all disposable instances managed by this container.
 // Should be called when the scope is done (e.g., end of request).
 func (c *Container) Dispose() error {
-	if c.link != nil && c.link.frame.active.Load() {
+	if c.link != nil && c.link.frame.isActive() {
 		return ErrReentrantDispose
 	}
 	if c.runtime != nil && c.runtime.scopes != nil {
@@ -171,10 +170,25 @@ func (c *Container) Dispose() error {
 	return nil
 }
 
-func (c *Container) RequestDispose() {
-	go func() {
-		_ = c.Dispose()
-	}()
+func (c *Container) RequestDispose() <-chan struct{} {
+	if c.runtime != nil && c.runtime.scopes != nil {
+		return c.runtime.scopes.requestDispose(c.scope)
+	}
+	return closedDoneChan
+}
+
+func (c *Container) DisposeDone() <-chan struct{} {
+	if c.runtime != nil && c.runtime.scopes != nil {
+		return c.runtime.scopes.disposeDone(c.scope)
+	}
+	return closedDoneChan
+}
+
+func (c *Container) DisposeErr() error {
+	if c.runtime != nil && c.runtime.scopes != nil {
+		return c.runtime.scopes.disposeErr(c.scope)
+	}
+	return nil
 }
 
 // NewTransientScope returns a child container.
