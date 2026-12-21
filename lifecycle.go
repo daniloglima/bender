@@ -41,6 +41,7 @@ type lifecycleManager struct {
 	disposedResources bool
 	disposeDone       chan struct{}
 	disposeErr        error
+	onClose           func()
 }
 
 func newLifecycleManager() *lifecycleManager {
@@ -135,6 +136,15 @@ func (lm *lifecycleManager) track(instance any) {
 	}
 }
 
+func (lm *lifecycleManager) setOnClose(fn func()) {
+	if lm == nil {
+		return
+	}
+	lm.mu.Lock()
+	lm.onClose = fn
+	lm.mu.Unlock()
+}
+
 func (lm *lifecycleManager) dispose() error {
 	lm.mu.Lock()
 	if lm.state == lifecycleDisposed {
@@ -192,6 +202,14 @@ func (lm *lifecycleManager) dispose() error {
 	}
 
 	err := errors.Join(errs...)
+	lm.mu.Lock()
+	onClose := lm.onClose
+	lm.onClose = nil
+	lm.mu.Unlock()
+	if onClose != nil {
+		onClose()
+	}
+
 	lm.mu.Lock()
 	lm.disposeErr = err
 	lm.state = lifecycleDisposed

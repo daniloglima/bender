@@ -14,9 +14,14 @@ type scopeManager struct {
 
 func newScopeManager(logger Logger) *scopeManager {
 	root := newRootScopeContext()
+	singletons := newInstanceCache()
+	root.lifecycle.setOnClose(func() {
+		root.closeCaches()
+		singletons.close()
+	})
 	sm := &scopeManager{
 		root:       root,
-		singletons: newInstanceCache(),
+		singletons: singletons,
 		logger:     logger,
 	}
 	sm.nextID.Store(1)
@@ -45,12 +50,7 @@ func (sm *scopeManager) dispose(ctx *ScopeContext) error {
 		return nil
 	}
 	sm.logger.Debug("Container.Dispose: Disposing scoped instances")
-	err := ctx.lifecycle.dispose()
-	ctx.closeCaches()
-	if ctx.IsRoot() && sm.singletons != nil {
-		sm.singletons.close()
-	}
-	return err
+	return ctx.lifecycle.dispose()
 }
 
 func (sm *scopeManager) getOrCreateSingleton(b Binding, st *resolveState, create func() (any, error)) (any, error) {

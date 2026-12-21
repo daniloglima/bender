@@ -20,11 +20,12 @@ func newRootScopeContext() *ScopeContext {
 		policies:  make(map[string]*instanceCache),
 	}
 	sc.root = sc
+	sc.lifecycle.setOnClose(sc.closeCaches)
 	return sc
 }
 
 func newChildScopeContext(id uint64, parent *ScopeContext, childLM *lifecycleManager) *ScopeContext {
-	return &ScopeContext{
+	sc := &ScopeContext{
 		id:        id,
 		root:      parent.root,
 		parent:    parent,
@@ -32,6 +33,8 @@ func newChildScopeContext(id uint64, parent *ScopeContext, childLM *lifecycleMan
 		lifecycle: childLM,
 		policies:  make(map[string]*instanceCache),
 	}
+	sc.lifecycle.setOnClose(sc.closeCaches)
+	return sc
 }
 
 func (sc *ScopeContext) ID() uint64 {
