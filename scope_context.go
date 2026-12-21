@@ -9,7 +9,7 @@ type ScopeContext struct {
 	scoped    *instanceCache
 	lifecycle *lifecycleManager
 	mu        sync.Mutex
-	policies  map[string]*instanceCache
+	policies  map[policyPartition]*instanceCache
 }
 
 func newRootScopeContext() *ScopeContext {
@@ -17,7 +17,7 @@ func newRootScopeContext() *ScopeContext {
 		id:        1,
 		scoped:    newInstanceCache(),
 		lifecycle: newLifecycleManager(),
-		policies:  make(map[string]*instanceCache),
+		policies:  make(map[policyPartition]*instanceCache),
 	}
 	sc.root = sc
 	sc.lifecycle.setOnClose(sc.closeCaches)
@@ -31,7 +31,7 @@ func newChildScopeContext(id uint64, parent *ScopeContext, childLM *lifecycleMan
 		parent:    parent,
 		scoped:    newInstanceCache(),
 		lifecycle: childLM,
-		policies:  make(map[string]*instanceCache),
+		policies:  make(map[policyPartition]*instanceCache),
 	}
 	sc.lifecycle.setOnClose(sc.closeCaches)
 	return sc
@@ -67,7 +67,7 @@ func (sc *ScopeContext) closeCaches() {
 	}
 }
 
-func (sc *ScopeContext) policyCache(partition string) (*instanceCache, bool) {
+func (sc *ScopeContext) policyCache(partition policyPartition) (*instanceCache, bool) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	if sc.policies == nil {

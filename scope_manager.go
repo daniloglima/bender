@@ -1,9 +1,6 @@
 package bender
 
-import (
-	"fmt"
-	"sync/atomic"
-)
+import "sync/atomic"
 
 type scopeManager struct {
 	root       *ScopeContext
@@ -138,7 +135,7 @@ func (sm *scopeManager) getOrCreatePolicy(b Binding, adapter *policyScopeAdapter
 	if err != nil {
 		return nil, err
 	}
-	desc := adapter.policy.Lifetime()
+	desc := b.descriptor
 	if desc.Kind == LifetimeTransient {
 		return sm.createTransient(b, ctx, create)
 	}
@@ -146,7 +143,11 @@ func (sm *scopeManager) getOrCreatePolicy(b Binding, adapter *policyScopeAdapter
 	if desc.Kind == LifetimeRequest {
 		ownerCtx = ctx
 	}
-	fullPartition := fmt.Sprintf("%s:%s", adapter.policy.Name(), part)
+	fullPartition := policyPartition{
+		policyID:  adapter.id,
+		name:      adapter.policy.Name(),
+		partition: part,
+	}
 	ic, ok := ownerCtx.policyCache(fullPartition)
 	if !ok {
 		return nil, ErrScopeDisposed

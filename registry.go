@@ -18,6 +18,7 @@ type Binding struct {
 	key          Key
 	scope        Scope
 	lifetime     Lifetime
+	descriptor   LifetimeDescriptor
 	ownership    Ownership
 	provider     Provider
 	origin       string
@@ -30,7 +31,7 @@ func (b Binding) Metadata() BindingMetadata {
 	return BindingMetadata{
 		ID:           b.id,
 		Key:          b.key,
-		Lifetime:     descriptorOfScope(b.scope),
+		Lifetime:     b.descriptor,
 		Ownership:    b.ownership,
 		Origin:       b.origin,
 		Dependencies: deps,

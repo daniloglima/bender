@@ -146,10 +146,19 @@ func (bb *BindingBuilder[T]) commit(p Provider) {
 		panic("bender: binder is frozen")
 	}
 
+	desc := descriptorOfScope(bb.scope)
+	if desc.Kind > LifetimeCustom {
+		panic(fmt.Errorf("bender: invalid lifetime %d", desc.Kind))
+	}
+	if bb.ownership > ExternallyOwned {
+		panic(fmt.Errorf("bender: invalid ownership %d", bb.ownership))
+	}
+
 	bd := Binding{
 		key:          bb.key,
 		scope:        bb.scope,
-		lifetime:     lifetimeOfScope(bb.scope),
+		lifetime:     desc.Kind,
+		descriptor:   desc,
 		ownership:    bb.ownership,
 		provider:     p,
 		origin:       bb.origin,
