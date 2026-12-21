@@ -1,6 +1,7 @@
 package bender
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 )
@@ -140,8 +141,8 @@ func (r *resolver) callFuncProvider(c *Container, plan *ResolutionPlan, st *reso
 		if err := extractError(out[1]); err != nil {
 			if plan.Binding.ownership == ContainerOwned && out[0].IsValid() {
 				if !isNillableKind(out[0].Kind()) || !out[0].IsNil() {
-					if d, ok := out[0].Interface().(Disposable); ok {
-						_ = safeDispose(d)
+					if rbErr := disposeOwnedValue(plan.Binding.ownership, out[0].Interface()); rbErr != nil {
+						return nil, errors.Join(err, rbErr)
 					}
 				}
 			}

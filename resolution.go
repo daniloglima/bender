@@ -1,6 +1,9 @@
 package bender
 
-import "sync"
+import (
+	"errors"
+	"sync"
+)
 
 type initCall struct {
 	key  Key
@@ -57,10 +60,10 @@ func (ic *instanceCache) close() {
 }
 
 func (ic *instanceCache) getOrCreate(k Key, st *resolveState, create func() (any, error)) (any, bool, error) {
-	return ic.getOrCreateWithRollback(k, st, create, nil)
+	return ic.getOrCreateWithCommit(k, st, create, nil, nil)
 }
 
-func (ic *instanceCache) getOrCreateWithRollback(k Key, st *resolveState, create func() (any, error), rollback func(any)) (any, bool, error) {
+func (ic *instanceCache) getOrCreateWithCommit(k Key, st *resolveState, create func() (any, error), onCommit func(any) bool, rollback func(any) error) (any, bool, error) {
 	var wg *waitGraph
 	var op operation
 	if st != nil {
@@ -93,32 +96,52 @@ func (ic *instanceCache) getOrCreateWithRollback(k Key, st *resolveState, create
 	finished := false
 	defer func() {
 		if !finished {
-			ic.finish(call, nil, ProviderPanicError{Key: k})
+			ic.mu.Lock()
+			delete(ic.inflight, call.key)
+			call.val = nil
+			call.err = ProviderPanicError{Key: k}
+			close(call.done)
+			ic.mu.Unlock()
 		}
 	}()
+
 	v, err := create()
 	finished = true
-	pubVal, pubErr := ic.finish(call, v, err)
-	if pubErr != nil && err == nil && v != nil && rollback != nil {
-		rollback(v)
-	}
-	return pubVal, pubErr == nil, pubErr
-}
 
-func (ic *instanceCache) finish(call *initCall, v any, err error) (any, error) {
+	if err != nil {
+		ic.mu.Lock()
+		delete(ic.inflight, call.key)
+		call.val = nil
+		call.err = err
+		close(call.done)
+		ic.mu.Unlock()
+		return nil, false, err
+	}
+
+	var pubErr error
 	ic.mu.Lock()
-	defer ic.mu.Unlock()
 	delete(ic.inflight, call.key)
 	if ic.closed {
-		v = nil
-		err = ErrScopeDisposed
-	} else if err == nil {
-		ic.values[call.key] = v
+		pubErr = ErrScopeDisposed
+	} else if onCommit != nil && !onCommit(v) {
+		pubErr = ErrContainerDisposed
 	} else {
-		v = nil
+		ic.values[call.key] = v
+		call.val = v
+		call.err = nil
+		close(call.done)
+		ic.mu.Unlock()
+		return v, true, nil
 	}
-	call.val = v
-	call.err = err
+	ic.mu.Unlock()
+
+	if v != nil && rollback != nil {
+		if rbErr := rollback(v); rbErr != nil {
+			pubErr = errors.Join(pubErr, rbErr)
+		}
+	}
+	call.val = nil
+	call.err = pubErr
 	close(call.done)
-	return v, err
+	return nil, false, pubErr
 }

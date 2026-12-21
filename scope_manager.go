@@ -95,20 +95,19 @@ func (sm *scopeManager) disposeErr(ctx *ScopeContext) error {
 }
 
 func (sm *scopeManager) getOrCreateSingleton(b Binding, st *resolveState, create func() (any, error)) (any, error) {
-	rollback := func(val any) {
-		disposeOwnedValue(b.ownership, val)
+	rollback := func(val any) error {
+		return disposeOwnedValue(b.ownership, val)
 	}
-	v, created, err := sm.singletons.getOrCreateWithRollback(b.key, st, func() (any, error) {
-		sm.logger.Info("Container.getOrCreateSingleton: Creating new singleton for %s", formatKey(b.key))
-		v, err := create()
-		if err != nil {
-			return nil, err
-		}
+	onCommit := func(val any) bool {
 		if b.ownership == ContainerOwned {
-			sm.root.lifecycle.track(v)
+			return sm.root.lifecycle.track(val)
 		}
-		return v, nil
-	}, rollback)
+		return true
+	}
+	v, created, err := sm.singletons.getOrCreateWithCommit(b.key, st, func() (any, error) {
+		sm.logger.Info("Container.getOrCreateSingleton: Creating new singleton for %s", formatKey(b.key))
+		return create()
+	}, onCommit, rollback)
 	if err != nil {
 		sm.logger.Error("Container.getOrCreateSingleton: Failed to create singleton %s: %v", formatKey(b.key), err)
 		return nil, err
@@ -136,20 +135,19 @@ func (sm *scopeManager) createTransient(b Binding, ctx *ScopeContext, create fun
 }
 
 func (sm *scopeManager) getOrCreateRequest(b Binding, ctx *ScopeContext, st *resolveState, create func() (any, error)) (any, error) {
-	rollback := func(val any) {
-		disposeOwnedValue(b.ownership, val)
+	rollback := func(val any) error {
+		return disposeOwnedValue(b.ownership, val)
 	}
-	v, created, err := ctx.scoped.getOrCreateWithRollback(b.key, st, func() (any, error) {
-		sm.logger.Debug("Container.getOrCreateRequestScoped: Creating new request instance for %s", formatKey(b.key))
-		v, err := create()
-		if err != nil {
-			return nil, err
-		}
+	onCommit := func(val any) bool {
 		if b.ownership == ContainerOwned {
-			ctx.lifecycle.track(v)
+			return ctx.lifecycle.track(val)
 		}
-		return v, nil
-	}, rollback)
+		return true
+	}
+	v, created, err := ctx.scoped.getOrCreateWithCommit(b.key, st, func() (any, error) {
+		sm.logger.Debug("Container.getOrCreateRequestScoped: Creating new request instance for %s", formatKey(b.key))
+		return create()
+	}, onCommit, rollback)
 	if err != nil {
 		sm.logger.Error("Container.getOrCreateRequestScoped: Failed to create request instance for %s: %v", formatKey(b.key), err)
 		return nil, err
@@ -193,32 +191,32 @@ func (sm *scopeManager) getOrCreatePolicy(b Binding, adapter *policyScopeAdapter
 	if !ok {
 		return nil, ErrScopeDisposed
 	}
-	rollback := func(val any) {
-		disposeOwnedValue(b.ownership, val)
+	rollback := func(val any) error {
+		return disposeOwnedValue(b.ownership, val)
 	}
-	v, _, err := ic.getOrCreateWithRollback(b.key, st, func() (any, error) {
+	onCommit := func(val any) bool {
+		if b.ownership == ContainerOwned {
+			return ownerCtx.lifecycle.track(val)
+		}
+		return true
+	}
+	v, _, err := ic.getOrCreateWithCommit(b.key, st, func() (any, error) {
 		if st != nil {
 			defer st.pushCapture(desc, part, true)()
 		}
-		val, err := create(ownerCtx)
-		if err != nil {
-			return nil, err
-		}
-		if b.ownership == ContainerOwned {
-			ownerCtx.lifecycle.track(val)
-		}
-		return val, nil
-	}, rollback)
+		return create(ownerCtx)
+	}, onCommit, rollback)
 	return v, err
 }
 
-func disposeOwnedValue(ownership Ownership, v any) {
+func disposeOwnedValue(ownership Ownership, v any) error {
 	if ownership != ContainerOwned || v == nil {
-		return
+		return nil
 	}
 	if d, ok := v.(Disposable); ok {
-		_ = safeDispose(d)
+		return safeDispose(d)
 	}
+	return nil
 }
 
 func (sm *scopeManager) getOrCreateCustom(b Binding, ctx *ScopeContext, st *resolveState, create func() (any, error)) (any, error) {
@@ -260,10 +258,16 @@ func (sm *scopeManager) getOrCreateLegacyCustom(b Binding, st *resolveState, cre
 	if !ok {
 		return nil, ErrScopeDisposed
 	}
-	rollback := func(val any) {
-		disposeOwnedValue(b.ownership, val)
+	rollback := func(val any) error {
+		return disposeOwnedValue(b.ownership, val)
 	}
-	v, _, err := ic.getOrCreateWithRollback(b.key, st, func() (any, error) {
+	onCommit := func(val any) bool {
+		if shouldTrackInContainerLifecycle(b.scope) {
+			return sm.trackCustomScopeInstance(b.scope, b.ownership, val)
+		}
+		return true
+	}
+	v, _, err := ic.getOrCreateWithCommit(b.key, st, func() (any, error) {
 		if existing, ok := b.scope.Get(b.key); ok {
 			return existing, nil
 		}
@@ -274,12 +278,9 @@ func (sm *scopeManager) getOrCreateLegacyCustom(b Binding, st *resolveState, cre
 			return nil, err
 		}
 		b.scope.Set(b.key, instance)
-		if shouldTrackInContainerLifecycle(b.scope) {
-			sm.trackCustomScopeInstance(b.scope, b.ownership, instance)
-		}
 		sm.logger.Debug("Container.getOrCreateScoped: Scoped instance created and cached for %s [scope=%s]", formatKey(b.key), b.scope)
 		return instance, nil
-	}, rollback)
+	}, onCommit, rollback)
 	return v, err
 }
 
@@ -292,22 +293,31 @@ func (sm *scopeManager) getOrCreateAtomicCustom(b Binding, st *resolveState, ato
 	var instance any
 	var created bool
 	var err error
-	rollback := func(v any) {
-		disposeOwnedValue(b.ownership, v)
+	rollback := func(v any) error {
+		return disposeOwnedValue(b.ownership, v)
 	}
-	if ras, ok := b.scope.(rollbackAwareScope); ok {
-		instance, created, err = ras.getOrCreateWithRollback(b.key, st, create, rollback)
+	onCommit := func(v any) bool {
+		if shouldTrackInContainerLifecycle(b.scope) {
+			return sm.trackCustomScopeInstance(b.scope, b.ownership, v)
+		}
+		return true
+	}
+	if cas, ok := b.scope.(commitAwareScope); ok {
+		instance, created, err = cas.getOrCreateWithCommit(b.key, st, create, onCommit, rollback)
 	} else if sas, ok := b.scope.(stateAwareScope); ok {
 		instance, created, err = sas.getOrCreateWithState(b.key, st, create)
+		if err == nil && created && shouldTrackInContainerLifecycle(b.scope) {
+			sm.trackCustomScopeInstance(b.scope, b.ownership, instance)
+		}
 	} else {
 		instance, created, err = atomicScope.GetOrCreate(b.key, create)
+		if err == nil && created && shouldTrackInContainerLifecycle(b.scope) {
+			sm.trackCustomScopeInstance(b.scope, b.ownership, instance)
+		}
 	}
 	if err != nil {
 		sm.logger.Error("Container.getOrCreateAtomicScoped: Failed to create scoped instance for %s [scope=%s]: %v", formatKey(b.key), b.scope, err)
 		return nil, err
-	}
-	if created && shouldTrackInContainerLifecycle(b.scope) {
-		sm.trackCustomScopeInstance(b.scope, b.ownership, instance)
 	}
 	if created {
 		sm.logger.Debug("Container.getOrCreateAtomicScoped: Scoped instance created and cached for %s [scope=%s]", formatKey(b.key), b.scope)
@@ -317,11 +327,14 @@ func (sm *scopeManager) getOrCreateAtomicCustom(b Binding, st *resolveState, ato
 	return instance, nil
 }
 
-func (sm *scopeManager) trackCustomScopeInstance(scope Scope, ownership Ownership, instance any) {
+func (sm *scopeManager) trackCustomScopeInstance(scope Scope, ownership Ownership, instance any) bool {
 	if ownership == ContainerOwned {
-		sm.root.lifecycle.track(instance)
+		if !sm.root.lifecycle.track(instance) {
+			return false
+		}
 	}
 	if ds, ok := scope.(DisposableScope); ok {
 		sm.root.lifecycle.trackScope(ds)
 	}
+	return true
 }

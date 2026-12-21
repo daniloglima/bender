@@ -128,21 +128,22 @@ func (lm *lifecycleManager) trackScope(ds DisposableScope) {
 	lm.disposables = append(lm.disposables, DisposableFunc(ds.Close))
 }
 
-func (lm *lifecycleManager) track(instance any) {
+func (lm *lifecycleManager) track(instance any) bool {
 	if d, ok := instance.(Disposable); ok {
 		lm.mu.Lock()
 		defer lm.mu.Unlock()
 		if lm.disposedResources {
-			return
+			return false
 		}
 		if rt := reflect.TypeOf(d); rt != nil && rt.Comparable() {
 			if _, exists := lm.seen[d]; exists {
-				return
+				return true
 			}
 			lm.seen[d] = struct{}{}
 		}
 		lm.disposables = append(lm.disposables, d)
 	}
+	return true
 }
 
 func (lm *lifecycleManager) setOnClose(fn func()) {
