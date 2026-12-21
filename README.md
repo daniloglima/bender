@@ -274,15 +274,15 @@ ctx2, _ := bender.Resolve[*RequestContext](scope)
 - A singleton cannot depend on a request-scoped binding, directly or through transients. Resolution fails with `CaptiveDependencyError`. Inject a factory and resolve per scope instead (see Lazy Providers).
 - Relations to custom scopes are not validated.
 - By default the root container acts as an implicit request scope. `WithStrictScopes()` rejects request-scoped resolution on the root with `ErrScopeRequired`.
-- `container.Validate()` checks the static graph (missing bindings, cycles, captive dependencies) without running providers. Call it at startup before accepting traffic.
+- `container.Validate()` checks the static graph (missing bindings, cycles, captive dependencies) without running providers. Call it at startup before accepting traffic. Dynamic `Resolve`, `LazyProvider`, and `ScopedProvider` calls inside providers are protected at runtime.
 
 ### Custom Scopes
 
 You can implement custom scopes through `Scope`.
 
-For concurrent-safe, single-creation semantics under load, implement `AtomicScope` (or embed `*bender.CacheScope`).
+For concurrent-safe, single-creation semantics under load, implement `AtomicScope` (or embed `*bender.CacheScope`), or prefer `ScopePolicy` with `PolicyScope(...)` for runtime-isolated partitioned caches.
 `AtomicScope.GetOrCreate` **must not** hold a lock while executing `create()`, because `create()` may resolve nested dependencies in the same scope.
-`*bender.CacheScope` participates in the container wait-for graph so concurrent cycles across custom scopes and singletons are detected; external `AtomicScope` implementations do not propagate resolution identity and do not guarantee cycle detection across opaque code.
+`*bender.CacheScope` and `PolicyScope` participate in the container wait-for graph so concurrent cycles across custom scopes and singletons are detected; `*bender.CacheScope` is bound to a single root runtime (`ErrForeignScope` if shared across roots). `ScopePolicy.Partition` must be safe for concurrent calls; partitions with `LifetimeApplication` or `LifetimeCustom` are retained until `root.Dispose()`, so bound partition cardinality in production or use `LifetimeRequest` for per-request state. External `Scope` / `AtomicScope` implementations are legacy contracts that do not propagate resolution identity or guarantee cross-runtime isolation; non-comparable `Scope` values are coordinated per-binding only.
 
 By default, custom scope instances are not tracked by container lifecycle disposal.
 If you want container-managed disposal for custom scope instances, implement
@@ -387,7 +387,7 @@ Shutdown contract:
 - `root.Dispose()` drains and disposes child scopes before disposing root-owned resources. Applications should stop accepting new requests before calling `root.Dispose()`.
 - Concurrent `Dispose()` calls wait for the in-progress disposal to finish and share its result.
 - Cleanups run in reverse registration order; an error or panic in one `Dispose()` callback does not skip the rest, and all failures are returned via `errors.Join`.
-- Providers, `Invoke` callbacks, and `Disposable.Dispose()` callbacks must not call `Dispose()` re-entrantly on the same container or scope; synchronous re-entrant calls return `ErrReentrantDispose`. Spawning a new goroutine inside a callback and blocking on its `Dispose()` is not supported and will deadlock.
+- Providers and `Invoke` callbacks receiving an injected `*Container` must not call `Dispose()` re-entrantly (returns `ErrReentrantDispose`). Use `RequestDispose()` for non-blocking shutdown requests from callbacks or `Disposable.Dispose()`. Spawning a goroutine and blocking on `Dispose()` from a captured outer container reference is not supported and will deadlock.
 
 ## Invoke
 

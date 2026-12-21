@@ -11,22 +11,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func blockedWaiters() int {
-	waits.mu.Lock()
-	defer waits.mu.Unlock()
+func blockedWaiters(c *Container) int {
+	c.runtime.ops.waits.mu.Lock()
+	defer c.runtime.ops.waits.mu.Unlock()
 	n := 0
-	for _, e := range waits.edges {
+	for _, e := range c.runtime.ops.waits.edges {
 		n += len(e)
 	}
 	return n
 }
 
-func waitForBlockedWaiters(t *testing.T, n int) {
+func waitForBlockedWaiters(t *testing.T, c *Container, n int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for blockedWaiters() < n {
+	for blockedWaiters(c) < n {
 		if time.Now().After(deadline) {
-			t.Fatalf("expected %d blocked waiters, got %d", n, blockedWaiters())
+			t.Fatalf("expected %d blocked waiters, got %d", n, blockedWaiters(c))
 		}
 		runtime.Gosched()
 	}
@@ -76,14 +76,14 @@ func TestSingletonPanicReleasesWaiters(t *testing.T) {
 		_, err := Resolve[*panicky](c)
 		waiter <- err
 	}()
-	waitForBlockedWaiters(t, 1)
+	waitForBlockedWaiters(t, c, 1)
 	close(release)
 
 	assert.Equal(t, "boom", <-panicked)
 	err := recvErr(t, waiter)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrProviderPanicked))
-	assert.Equal(t, 0, blockedWaiters())
+	assert.Equal(t, 0, blockedWaiters(c))
 }
 
 func TestSingletonPanicAllowsRetry(t *testing.T) {

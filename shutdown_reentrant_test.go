@@ -36,10 +36,9 @@ func TestDisposeFromProviderDoesNotDeadlock(t *testing.T) {
 	require.ErrorIs(t, providerErr, bender.ErrReentrantDispose)
 
 	var childErr error
-	var root2 *bender.Container
-	root2 = bender.New(bender.ModuleFunc(func(b *bender.Binder) {
-		bender.Provide[*probe](b).In(bender.RequestScope()).Register(func() *probe {
-			childErr = root2.Dispose()
+	root2 := bender.New(bender.ModuleFunc(func(b *bender.Binder) {
+		bender.Provide[*probe](b).In(bender.RequestScope()).Register(func(c *bender.Container) *probe {
+			childErr = c.Dispose()
 			return &probe{}
 		})
 	}))
@@ -64,8 +63,8 @@ func TestDisposeFromInvokeDoesNotDeadlock(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- c.Invoke(func() error {
-			err := c.Dispose()
+		done <- c.Invoke(func(sc *bender.Container) error {
+			err := sc.Dispose()
 			require.ErrorIs(t, err, bender.ErrReentrantDispose)
 			return nil
 		})
@@ -81,11 +80,12 @@ func TestDisposeFromInvokeDoesNotDeadlock(t *testing.T) {
 
 type reentrantDisposable struct {
 	target *bender.Container
-	err    error
+	done   chan struct{}
 }
 
 func (d *reentrantDisposable) Dispose() error {
-	d.err = d.target.Dispose()
+	d.target.RequestDispose()
+	close(d.done)
 	return nil
 }
 
@@ -95,7 +95,7 @@ func TestReentrantDisposableDoesNotDeadlock(t *testing.T) {
 
 	root = bender.New(bender.ModuleFunc(func(b *bender.Binder) {
 		bender.Provide[*reentrantDisposable](b).In(bender.SingletonScope()).Register(func() *reentrantDisposable {
-			item = &reentrantDisposable{target: root}
+			item = &reentrantDisposable{target: root, done: make(chan struct{})}
 			return item
 		})
 	}))
@@ -111,9 +111,9 @@ func TestReentrantDisposableDoesNotDeadlock(t *testing.T) {
 	case err := <-done:
 		require.NoError(t, err)
 	case <-time.After(3 * time.Second):
-		t.Fatal("deadlock: reentrant Dispose from Disposable blocked")
+		t.Fatal("deadlock: reentrant RequestDispose from Disposable blocked")
 	}
-	require.ErrorIs(t, item.err, bender.ErrReentrantDispose)
+	<-item.done
 }
 
 func TestConcurrentDisposeWaitsForCompletion(t *testing.T) {

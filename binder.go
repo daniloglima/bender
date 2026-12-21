@@ -6,39 +6,35 @@ import (
 	"sync"
 )
 
-type binding struct {
-	key      Key
-	scope    Scope
-	provider Provider
-	origin   string // for debug (optional)
-}
-
 type Binder struct {
 	mu       sync.Mutex
-	bindings map[Key]binding
+	bindings map[Key]Binding
 	logger   Logger
+	frozen   bool
 }
 
 func NewBinder() *Binder {
 	return &Binder{
-		bindings: make(map[Key]binding),
+		bindings: make(map[Key]Binding),
 		logger:   NoopLogger{},
 	}
 }
 
 func NewBinderWithLogger(logger Logger) *Binder {
 	return &Binder{
-		bindings: make(map[Key]binding),
+		bindings: make(map[Key]Binding),
 		logger:   logger,
 	}
 }
 
 type BindingBuilder[T any] struct {
-	binder    *Binder
-	key       Key
-	scope     Scope
-	origin    string
-	committed bool
+	binder       *Binder
+	key          Key
+	scope        Scope
+	ownership    Ownership
+	hasOwnership bool
+	origin       string
+	committed    bool
 }
 
 func typeOf[T any]() reflect.Type {
@@ -62,9 +58,11 @@ func Instance[T any](b *Binder, v T) *BindingBuilder[T] {
 	k := keyOfType(typeOf[T](), "")
 	b.logger.Debug("Binder.Instance: Binding instance for %s", formatKey(k))
 	bb := &BindingBuilder[T]{
-		binder: b,
-		key:    k,
-		scope:  SingletonScope(),
+		binder:       b,
+		key:          k,
+		scope:        SingletonScope(),
+		ownership:    ExternallyOwned,
+		hasOwnership: true,
 	}
 	bb.commit(instanceProvider{v: v})
 	return bb
@@ -97,11 +95,23 @@ func (bb *BindingBuilder[T]) Origin(origin string) *BindingBuilder[T] {
 	return bb
 }
 
+func (bb *BindingBuilder[T]) OwnedBy(ownership Ownership) *BindingBuilder[T] {
+	if bb.committed {
+		panic("bender: binding already committed; configure ownership before Register or Instance")
+	}
+	bb.ownership = ownership
+	bb.hasOwnership = true
+	return bb
+}
+
 func (bb *BindingBuilder[T]) Instance(v T) *BindingBuilder[T] {
 	if bb.committed {
 		panic("bender: binding already committed")
 	}
 	bb.binder.logger.Debug("BindingBuilder.Instance: Binding instance for %s", formatKey(bb.key))
+	if !bb.hasOwnership {
+		bb.ownership = ExternallyOwned
+	}
 	bb.commit(instanceProvider{v: v})
 	return bb
 }
@@ -132,11 +142,27 @@ func (bb *BindingBuilder[T]) commit(p Provider) {
 	bb.binder.mu.Lock()
 	defer bb.binder.mu.Unlock()
 
-	bd := binding{
-		key:      bb.key,
-		scope:    bb.scope,
-		provider: p,
-		origin:   bb.origin,
+	if bb.binder.frozen {
+		panic("bender: binder is frozen")
+	}
+
+	desc := descriptorOfScope(bb.scope)
+	if desc.Kind > LifetimeCustom {
+		panic(fmt.Errorf("bender: invalid lifetime %d", desc.Kind))
+	}
+	if bb.ownership > ExternallyOwned {
+		panic(fmt.Errorf("bender: invalid ownership %d", bb.ownership))
+	}
+
+	bd := Binding{
+		key:          bb.key,
+		scope:        bb.scope,
+		lifetime:     desc.Kind,
+		descriptor:   desc,
+		ownership:    bb.ownership,
+		provider:     p,
+		origin:       bb.origin,
+		dependencies: dependenciesOf(p),
 	}
 
 	if _, exists := bb.binder.bindings[bb.key]; exists {
@@ -149,7 +175,20 @@ func (bb *BindingBuilder[T]) commit(p Provider) {
 	bb.binder.logger.Info("BindingBuilder.commit: Binding registered for %s [scope=%s]", formatKey(bb.key), bb.scope)
 }
 
+func (b *Binder) Freeze() *Registry {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.frozen = true
+	return newRegistry(b.bindings)
+}
+
 func (b *Binder) Install(mods ...Module) {
+	b.mu.Lock()
+	frozen := b.frozen
+	b.mu.Unlock()
+	if frozen {
+		panic("bender: binder is frozen")
+	}
 	b.logger.Info("Binder.Install: Installing %d module(s)", len(mods))
 	for _, m := range mods {
 		if m == nil {
