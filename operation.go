@@ -152,7 +152,7 @@ func (om *operationManager) newOperation() operation {
 func (om *operationManager) begin(c *Container) (func(), *resolveState, bool) {
 	if c.link != nil && c.link.frame != nil {
 		if rel, ok := c.link.frame.acquire(); ok {
-				st := &resolveState{
+			st := &resolveState{
 				op:             c.link.op,
 				singletonDepth: c.link.singletonDepth,
 				customDepth:    c.link.customDepth,
