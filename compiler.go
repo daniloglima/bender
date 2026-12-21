@@ -74,7 +74,7 @@ func validateRegistry(reg *Registry) error {
 		seen:   make(map[string]bool),
 	}
 	for _, bd := range reg.All() {
-		v.visit(bd.key, nil, false)
+		v.visit(bd.key, nil, false, false)
 	}
 	return errors.Join(v.errs...)
 }
@@ -95,7 +95,7 @@ func (v *graphValidator) report(err error) {
 	v.errs = append(v.errs, err)
 }
 
-func (v *graphValidator) visit(k Key, parent []Key, inSingleton bool) {
+func (v *graphValidator) visit(k Key, parent []Key, inApp bool, inCustom bool) {
 	if k == containerKey {
 		return
 	}
@@ -112,22 +112,25 @@ func (v *graphValidator) visit(k Key, parent []Key, inSingleton bool) {
 		return
 	}
 
-	if b.lifetime == LifetimeRequest && inSingleton {
+	if b.lifetime == LifetimeRequest && (inApp || inCustom) {
 		v.report(CaptiveDependencyError{Key: k, Path: path})
 		return
 	}
 	if b.lifetime == LifetimeApplication {
-		inSingleton = true
+		inApp = true
+	}
+	if b.lifetime == LifetimeCustom {
+		inCustom = true
 	}
 
-	vk := validateKey{key: k, inSingleton: inSingleton}
+	vk := validateKey{key: k, inApp: inApp, inCustom: inCustom}
 	if v.done[vk] {
 		return
 	}
 
 	v.onPath[k] = true
 	for _, dep := range b.dependencies {
-		v.visit(dep, path, inSingleton)
+		v.visit(dep, path, inApp, inCustom)
 	}
 	v.onPath[k] = false
 	v.done[vk] = true

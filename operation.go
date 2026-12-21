@@ -13,6 +13,7 @@ type opLink struct {
 	stack          []Key
 	frame          *frame
 	singletonDepth int
+	customDepth    int
 }
 
 type resolveState struct {
@@ -21,6 +22,7 @@ type resolveState struct {
 	seen           map[Key]bool
 	providerDepth  int
 	singletonDepth int
+	customDepth    int
 	frame          *frame
 	waits          *waitGraph
 }
@@ -64,6 +66,7 @@ func (om *operationManager) newState(link *opLink) *resolveState {
 	if link != nil && link.frame.active.Load() {
 		st.op = link.op
 		st.singletonDepth = link.singletonDepth
+		st.customDepth = link.customDepth
 		st.stack = append([]Key(nil), link.stack...)
 		for _, k := range st.stack {
 			st.seen[k] = true

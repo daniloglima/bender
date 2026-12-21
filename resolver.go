@@ -54,9 +54,9 @@ func (r *resolver) resolvePlan(c *Container, plan *ResolutionPlan, st *resolveSt
 	r.rt.logger.Debug("Container.resolve: Resolving dependency %s [scope=%s, depth=%d]", formatKey(k), b.scope, len(st.stack))
 
 	if b.lifetime == LifetimeRequest {
-		if st.singletonDepth > 0 {
+		if st.singletonDepth > 0 || st.customDepth > 0 {
 			path := append([]Key{}, st.stack...)
-			r.rt.logger.Error("Container.resolve: Singleton cannot capture request-scoped %s, path: %s", formatKey(k), formatPath(path))
+			r.rt.logger.Error("Container.resolve: Long-lived binding cannot capture request-scoped %s, path: %s", formatKey(k), formatPath(path))
 			return nil, CaptiveDependencyError{Key: k, Path: path}
 		}
 		if c.scope.IsRoot() && r.rt.strictScopes {
@@ -81,7 +81,9 @@ func (r *resolver) resolvePlan(c *Container, plan *ResolutionPlan, st *resolveSt
 		})
 	default:
 		return r.rt.scopes.getOrCreateCustom(b, c.scope, st, func() (any, error) {
-			return r.executePlan(c, plan, st)
+			st.customDepth++
+			defer func() { st.customDepth-- }()
+			return r.executePlan(c.runtime.root, plan, st)
 		})
 	}
 }

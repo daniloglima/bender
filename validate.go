@@ -1,8 +1,9 @@
 package bender
 
 type validateKey struct {
-	key         Key
-	inSingleton bool
+	key      Key
+	inApp    bool
+	inCustom bool
 }
 
 func (c *Container) Validate() error {
