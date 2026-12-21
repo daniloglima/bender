@@ -11,19 +11,15 @@ type Container struct {
 }
 
 type core struct {
-	self     *Container
-	root     *Container
-	parent   *Container
-	registry *Registry
-	logger   Logger
-
+	self         *Container
+	root         *Container
+	registry     *Registry
+	logger       Logger
 	strictScopes bool
 
-	singletons *instanceCache
-	scoped     *instanceCache
-	ops        *operationManager
-
-	lifecycle *lifecycleManager
+	scopes *scopeManager
+	scope  *ScopeContext
+	ops    *operationManager
 }
 
 func newContainer(cr *core) *Container {
@@ -107,13 +103,13 @@ func NewWithOptions(opts []ContainerOption, mods ...Module) *Container {
 
 	b.Install(mods...)
 
+	sm := newScopeManager(temp.logger)
 	root := newContainer(&core{
-		singletons:   newInstanceCache(),
-		scoped:       newInstanceCache(),
-		ops:          newOperationManager(),
-		lifecycle:    newLifecycleManager(),
 		logger:       temp.logger,
 		strictScopes: temp.strictScopes,
+		scopes:       sm,
+		scope:        sm.root,
+		ops:          newOperationManager(),
 	})
 
 	root.root = root
@@ -222,28 +218,14 @@ func MustResolveNamed[T any](c *Container, name string) T {
 // This is the primary way to create request-scoped or custom-scoped containers.
 func (c *Container) CreateScope() *Container {
 	c.logger.Debug("Container.CreateScope: Creating new scoped container")
-	childLM := newLifecycleManager()
-	admitted := false
-	if c.root != nil && c.root != c.self {
-		if c.root.lifecycle != nil && c.root.lifecycle.admit() {
-			admitted = c.lifecycle != nil && c.lifecycle.addChild(childLM)
-			c.root.lifecycle.release()
-		}
-	} else if c.lifecycle != nil {
-		admitted = c.lifecycle.addChild(childLM)
-	}
-	if !admitted {
-		childLM = newDisposedLifecycleManager()
-	}
+	childScope := c.scopes.createChild(c.scope)
 	return newContainer(&core{
-		root:       c.root,
-		parent:     c.self,
-		registry:   c.registry,
-		singletons: c.root.singletons,
-		scoped:     newInstanceCache(),
-		ops:        c.root.ops,
-		lifecycle:  childLM,
-		logger:     c.logger,
+		root:     c.root,
+		registry: c.registry,
+		logger:   c.logger,
+		scopes:   c.scopes,
+		scope:    childScope,
+		ops:      c.root.ops,
 	})
 }
 
@@ -257,16 +239,8 @@ func (c *Container) Dispose() error {
 	if c.link != nil && c.link.frame.active.Load() {
 		return ErrReentrantDispose
 	}
-	if c.lifecycle != nil {
-		c.logger.Debug("Container.Dispose: Disposing scoped instances")
-		err := c.lifecycle.dispose()
-		if c.scoped != nil {
-			c.scoped.close()
-		}
-		if c.parent == nil && c.singletons != nil {
-			c.singletons.close()
-		}
-		return err
+	if c.scopes != nil {
+		return c.scopes.dispose(c.scope)
 	}
 	return nil
 }
@@ -329,7 +303,7 @@ func (c *Container) resolve(k Key, st *resolveState) (any, error) {
 			c.logger.Error("Container.resolve: Singleton cannot capture request-scoped %s, path: %s", formatKey(k), formatPath(path))
 			return nil, CaptiveDependencyError{Key: k, Path: path}
 		}
-		if c.parent == nil && c.root.strictScopes {
+		if c.scope.IsRoot() && c.root.strictScopes {
 			return nil, ScopeRequiredError{Key: k, Path: append([]Key{}, st.stack...)}
 		}
 	}
@@ -345,151 +319,28 @@ func (c *Container) resolve(k Key, st *resolveState) (any, error) {
 }
 
 func (c *Container) getOrCreateSingleton(b Binding, st *resolveState) (any, error) {
-	v, created, err := c.root.singletons.getOrCreate(b.key, st, func() (any, error) {
-		c.logger.Info("Container.getOrCreateSingleton: Creating new singleton for %s", formatKey(b.key))
+	return c.scopes.getOrCreateSingleton(b, st, func() (any, error) {
 		st.singletonDepth++
 		defer func() { st.singletonDepth-- }()
-		v, err := b.provider.Provide(c.root, st)
-		if err != nil {
-			return nil, err
-		}
-		if b.ownership == ContainerOwned {
-			c.root.lifecycle.track(v)
-		}
-		return v, nil
+		return b.provider.Provide(c.root, st)
 	})
-	if err != nil {
-		c.logger.Error("Container.getOrCreateSingleton: Failed to create singleton %s: %v", formatKey(b.key), err)
-		return nil, err
-	}
-
-	if created {
-		c.logger.Info("Container.getOrCreateSingleton: Singleton created and cached for %s", formatKey(b.key))
-	} else {
-		c.logger.Debug("Container.getOrCreateSingleton: Using cached singleton for %s", formatKey(b.key))
-	}
-	return v, nil
 }
 
 func (c *Container) createTransient(b Binding, st *resolveState) (any, error) {
-	c.logger.Debug("Container.createTransient: Creating new transient instance for %s", formatKey(b.key))
-
-	instance, err := b.provider.Provide(c, st)
-	if err != nil {
-		c.logger.Error("Container.createTransient: Failed to create transient instance for %s: %v", formatKey(b.key), err)
-		return nil, err
-	}
-
-	if b.ownership == ContainerOwned {
-		c.lifecycle.track(instance)
-	}
-
-	c.logger.Debug("Container.createTransient: Transient instance created for %s", formatKey(b.key))
-	return instance, nil
+	return c.scopes.createTransient(b, c.scope, func() (any, error) {
+		return b.provider.Provide(c, st)
+	})
 }
 
 func (c *Container) getOrCreateScoped(b Binding, st *resolveState) (any, error) {
 	if isBuiltinRequest(b.scope) {
-		return c.getOrCreateRequestScoped(b, st)
+		return c.scopes.getOrCreateRequest(b, c.scope, st, func() (any, error) {
+			return b.provider.Provide(c, st)
+		})
 	}
-
-	if atomicScope, ok := b.scope.(AtomicScope); ok {
-		return c.getOrCreateAtomicScoped(b, st, atomicScope)
-	}
-
-	if instance, ok := b.scope.Get(b.key); ok {
-		c.logger.Debug("Container.getOrCreateScoped: Using cached scoped instance for %s [scope=%s]", formatKey(b.key), b.scope)
-		return instance, nil
-	}
-
-	c.logger.Debug("Container.getOrCreateScoped: Creating new scoped instance for %s [scope=%s]", formatKey(b.key), b.scope)
-
-	instance, err := b.provider.Provide(c, st)
-	if err != nil {
-		c.logger.Error("Container.getOrCreateScoped: Failed to create scoped instance for %s: %v", formatKey(b.key), err)
-		return nil, err
-	}
-
-	b.scope.Set(b.key, instance)
-
-	if shouldTrackInContainerLifecycle(b.scope) {
-		c.trackCustomScopeInstance(b.scope, b.ownership, instance)
-	}
-
-	c.logger.Debug("Container.getOrCreateScoped: Scoped instance created and cached for %s [scope=%s]", formatKey(b.key), b.scope)
-	return instance, nil
-}
-
-func (c *Container) getOrCreateAtomicScoped(b Binding, st *resolveState, atomicScope AtomicScope) (any, error) {
-	if shouldTrackInContainerLifecycle(b.scope) {
-		if claimer, ok := b.scope.(interface{ claimOwner(*lifecycleManager) error }); ok {
-			if err := claimer.claimOwner(c.root.lifecycle); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	var instance any
-	var created bool
-	var err error
-	create := func() (any, error) {
+	return c.scopes.getOrCreateCustom(b, c.scope, st, func() (any, error) {
 		return b.provider.Provide(c, st)
-	}
-	if sas, ok := b.scope.(stateAwareScope); ok {
-		instance, created, err = sas.getOrCreateWithState(b.key, st, create)
-	} else {
-		instance, created, err = atomicScope.GetOrCreate(b.key, create)
-	}
-	if err != nil {
-		c.logger.Error("Container.getOrCreateAtomicScoped: Failed to create scoped instance for %s [scope=%s]: %v", formatKey(b.key), b.scope, err)
-		return nil, err
-	}
-
-	if created && shouldTrackInContainerLifecycle(b.scope) {
-		c.trackCustomScopeInstance(b.scope, b.ownership, instance)
-	}
-
-	if created {
-		c.logger.Debug("Container.getOrCreateAtomicScoped: Scoped instance created and cached for %s [scope=%s]", formatKey(b.key), b.scope)
-	} else {
-		c.logger.Debug("Container.getOrCreateAtomicScoped: Using cached scoped instance for %s [scope=%s]", formatKey(b.key), b.scope)
-	}
-	return instance, nil
-}
-
-func (c *Container) trackCustomScopeInstance(scope Scope, ownership Ownership, instance any) {
-	owner := c.root.lifecycle
-	if ownership == ContainerOwned {
-		owner.track(instance)
-	}
-	if ds, ok := scope.(DisposableScope); ok {
-		owner.trackScope(ds)
-	}
-}
-
-func (c *Container) getOrCreateRequestScoped(b Binding, st *resolveState) (any, error) {
-	v, created, err := c.scoped.getOrCreate(b.key, st, func() (any, error) {
-		c.logger.Debug("Container.getOrCreateRequestScoped: Creating new request instance for %s", formatKey(b.key))
-		v, err := b.provider.Provide(c, st)
-		if err != nil {
-			return nil, err
-		}
-		if b.ownership == ContainerOwned {
-			c.lifecycle.track(v)
-		}
-		return v, nil
 	})
-	if err != nil {
-		c.logger.Error("Container.getOrCreateRequestScoped: Failed to create request instance for %s: %v", formatKey(b.key), err)
-		return nil, err
-	}
-
-	if created {
-		c.logger.Debug("Container.getOrCreateRequestScoped: Request instance created and cached for %s", formatKey(b.key))
-	} else {
-		c.logger.Debug("Container.getOrCreateRequestScoped: Using cached request instance for %s", formatKey(b.key))
-	}
-	return v, nil
 }
 
 func shouldTrackInContainerLifecycle(scope Scope) bool {

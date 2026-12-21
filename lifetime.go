@@ -30,6 +30,9 @@ type LifetimeDescriptor struct {
 }
 
 func lifetimeOfScope(scope Scope) Lifetime {
+	if adapter, ok := scope.(*policyScopeAdapter); ok {
+		return adapter.policy.Lifetime().Kind
+	}
 	switch {
 	case isBuiltinTransient(scope):
 		return LifetimeTransient

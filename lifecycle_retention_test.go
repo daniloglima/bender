@@ -22,9 +22,9 @@ func TestDisposedChildrenAreUnregistered(t *testing.T) {
 		require.NoError(t, s.Dispose())
 	}
 
-	root.lifecycle.mu.Lock()
-	remaining := len(root.lifecycle.children)
-	root.lifecycle.mu.Unlock()
+	root.scope.lifecycle.mu.Lock()
+	remaining := len(root.scope.lifecycle.children)
+	root.scope.lifecycle.mu.Unlock()
 
 	assert.Equal(t, 0, remaining)
 }
@@ -81,16 +81,16 @@ func TestNestedScopesAreUnregistered(t *testing.T) {
 
 	require.NoError(t, grand.Dispose())
 
-	child.lifecycle.mu.Lock()
-	childRemaining := len(child.lifecycle.children)
-	child.lifecycle.mu.Unlock()
+	child.scope.lifecycle.mu.Lock()
+	childRemaining := len(child.scope.lifecycle.children)
+	child.scope.lifecycle.mu.Unlock()
 	assert.Equal(t, 0, childRemaining)
 
 	require.NoError(t, child.Dispose())
 
-	root.lifecycle.mu.Lock()
-	rootRemaining := len(root.lifecycle.children)
-	root.lifecycle.mu.Unlock()
+	root.scope.lifecycle.mu.Lock()
+	rootRemaining := len(root.scope.lifecycle.children)
+	root.scope.lifecycle.mu.Unlock()
 	assert.Equal(t, 0, rootRemaining)
 }
 

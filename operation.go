@@ -78,24 +78,25 @@ func (om *operationManager) admit(c *Container) (func(), bool) {
 	if c.link != nil && c.link.frame.active.Load() {
 		return func() {}, true
 	}
-	if c.lifecycle == nil {
+	if c.scope == nil || c.scope.lifecycle == nil {
 		return nil, false
 	}
-	if c.root != nil && c.root != c.self {
-		if c.root.lifecycle == nil || !c.root.lifecycle.admit() {
+	if c.scope.parent != nil {
+		rootLM := c.scope.root.lifecycle
+		if rootLM == nil || !rootLM.admit() {
 			return nil, false
 		}
-		if !c.lifecycle.admit() {
-			c.root.lifecycle.release()
+		if !c.scope.lifecycle.admit() {
+			rootLM.release()
 			return nil, false
 		}
 		return func() {
-			c.lifecycle.release()
-			c.root.lifecycle.release()
+			c.scope.lifecycle.release()
+			rootLM.release()
 		}, true
 	}
-	if !c.lifecycle.admit() {
+	if !c.scope.lifecycle.admit() {
 		return nil, false
 	}
-	return c.lifecycle.release, true
+	return c.scope.lifecycle.release, true
 }
