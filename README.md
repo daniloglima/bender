@@ -274,7 +274,7 @@ ctx2, _ := bender.Resolve[*RequestContext](scope)
 - A singleton cannot depend on a request-scoped binding, directly or through transients. Resolution fails with `CaptiveDependencyError`. Inject a factory and resolve per scope instead (see Lazy Providers).
 - Relations to custom scopes are not validated.
 - By default the root container acts as an implicit request scope. `WithStrictScopes()` rejects request-scoped resolution on the root with `ErrScopeRequired`.
-- `container.Validate()` checks the static graph (missing bindings, cycles, captive dependencies) without running providers. Call it at startup before accepting traffic.
+- `container.Validate()` checks the static graph (missing bindings, cycles, captive dependencies) without running providers. Call it at startup before accepting traffic. Dynamic `Resolve`, `LazyProvider`, and `ScopedProvider` calls inside providers are protected at runtime.
 
 ### Custom Scopes
 
